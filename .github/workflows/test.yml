@@ -70,5 +70,18 @@ jobs:
       - name: Django check (Node)
         run: .venv/bin/python manage.py check --settings=linuxlab.settings.node
 
+      # Some release-gate tests start a real Gunicorn against the Central and
+      # Node profile databases, so both must exist and be migrated.
+      - name: Create and migrate profile databases
+        env:
+          PGPASSWORD: ${{ env.POSTGRES_PASSWORD }}
+        run: |
+          for db in linuxlab_central_dev linuxlab_node_dev; do
+            psql -h "$POSTGRES_HOST" -p "$POSTGRES_PORT" -U "$POSTGRES_USER" -d postgres \
+              -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db"
+          done
+          .venv/bin/python manage.py migrate --noinput --settings=linuxlab.settings.central
+          .venv/bin/python manage.py migrate --noinput --settings=linuxlab.settings.node
+
       - name: Pytest
         run: .venv/bin/python -m pytest -q
