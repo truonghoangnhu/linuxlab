@@ -478,9 +478,14 @@ def _identity(path, pid):
 resistant = mode in ("sigterm-resistant", "success-daemon")
 transient = mode in ("transient-descendant", "success-pass")
 descendant_code = "import signal, time; " + ("signal.signal(signal.SIGTERM, signal.SIG_IGN); " if resistant else "") + ("time.sleep(0.05)" if transient else "time.sleep(600)")
-descendant = subprocess.Popen([sys.executable, "-c", descendant_code])
 if resistant:
+    # Ignore SIGTERM BEFORE spawning: an ignored disposition is inherited
+    # across fork/exec, so the descendant is SIGTERM-resistant from its
+    # first instant. Installing it only inside the descendant's own code
+    # left a startup window in which the supervisor's courtesy SIGTERM
+    # could kill it and the "stray process" case silently vanished.
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+descendant = subprocess.Popen([sys.executable, "-c", descendant_code])
 _identity(os.path.join(pid_dir, "descendant.json"), descendant.pid)
 _identity(os.path.join(pid_dir, "child.json"), os.getpid())
 if mode == "overflow":
