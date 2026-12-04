@@ -131,7 +131,7 @@ def test_invalid_schema_version_is_rejected():
 
 
 def test_naive_timestamp_is_rejected():
-    naive = datetime(2026, 8, 31, 10, 0, 0)  # noqa: DTZ001 -- intentionally naive
+    naive = datetime(2026, 8, 31, 10, 0, 0)  # intentionally naive
     with pytest.raises(WireEventValidationError):
         _normalize(occurred_at=naive)
 
