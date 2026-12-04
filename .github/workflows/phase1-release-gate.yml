@@ -1,0 +1,291 @@
+name: phase1-release-gate
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - release-gate/first-run
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phase1-release-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  release-gate:
+    name: Phase 1 RELEASE gate (7 scenarios)
+    # A push runs the gate only when it CREATES the ref; later pushes that
+    # update the branch never start a gate run on their own.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.event.created == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: linuxlab
+          POSTGRES_PASSWORD: linuxlab-ci
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U linuxlab -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      POSTGRES_USER: linuxlab
+      POSTGRES_PASSWORD: linuxlab-ci
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: "5432"
+      DJANGO_SECRET_KEY: ci-only-not-a-secret
+      DJANGO_DEBUG: "false"
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # The release-gate helpers call .venv/bin/python directly
+      # (scripts/release_gate/e2e_support.py), so CI uses the same layout.
+      - name: Create .venv and install
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -e ".[dev]"
+
+      - name: Verify candidate SHA
+        run: |
+          head_sha="$(git rev-parse HEAD)"
+          echo "git rev-parse HEAD: ${head_sha}"
+          echo "GITHUB_SHA:         ${GITHUB_SHA}"
+          {
+            echo "## Phase 1 RELEASE gate"
+            echo
+            echo "- Candidate SHA (git rev-parse HEAD): \`${head_sha}\`"
+            echo "- GITHUB_SHA: \`${GITHUB_SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${head_sha}" != "${GITHUB_SHA}" ]; then
+            echo "::error::checked-out HEAD does not match GITHUB_SHA"
+            exit 1
+          fi
+
+      # The gate's own exit code is this step's exit code. The CLI prints only
+      # sanitized fields on stdout/stderr (scripts/phase1_release_gate.py).
+      - name: Run release gate
+        id: gate
+        run: |
+          set +e
+          .venv/bin/python scripts/phase1_release_gate.py \
+            > "${RUNNER_TEMP}/gate.out" 2> "${RUNNER_TEMP}/gate.err"
+          code=$?
+          cat "${RUNNER_TEMP}/gate.out"
+          cat "${RUNNER_TEMP}/gate.err" >&2
+          echo "exit_code=${code}" >> "$GITHUB_OUTPUT"
+          exit "${code}"
+
+      # Reads ONLY the evidence this run's own CLI invocation reported, and
+      # writes selected fields to the run summary. The evidence JSON/Markdown
+      # is never copied into the public log.
+      - name: Summarize release evidence
+        if: ${{ !cancelled() && steps.gate.outputs.exit_code != '' }}
+        env:
+          GATE_EXIT: ${{ steps.gate.outputs.exit_code }}
+        run: |
+          .venv/bin/python - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          gate_exit = int(os.environ["GATE_EXIT"])
+          sha = os.environ["GITHUB_SHA"]
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+          out = (tmp / "gate.out").read_text(errors="replace")
+          err = (tmp / "gate.err").read_text(errors="replace")
+
+          lines = []
+          problems = []
+
+          def add(text=""):
+              lines.append(text)
+
+          def finish():
+              if problems:
+                  add()
+                  add("### Workflow consistency problems")
+                  for problem in problems:
+                      add(f"- {problem}")
+              text = "\n".join(lines) + "\n"
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as handle:
+                  handle.write(text)
+              print(text)
+              if gate_exit == 0 and problems:
+                  print("::error::gate exited 0 but the evidence does not satisfy the PASS conditions")
+                  sys.exit(1)
+              sys.exit(0)
+
+          hex64 = re.compile(r"^[0-9a-f]{64}\Z")
+          uuid_re = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+          scenarios_required = (
+              "happy_path",
+              "n1_tampered_replacement",
+              "n2_revoked_credential",
+              "n3_ack_lost_real_proxy",
+              "n4_central_unavailable",
+              "n5_node_restart",
+              "backup_restore_smoke",
+          )
+
+          add(f"- Gate exit code: `{gate_exit}`")
+
+          match = re.search(r"^evidence \(json\): (.+)$", out, re.MULTILINE)
+          evidence_path = Path(match.group(1).strip()).resolve() if match else None
+          expected_root = workspace / "artifacts" / "phase1-release"
+          if evidence_path is not None and expected_root not in evidence_path.parents:
+              problems.append("evidence path reported by the CLI is outside artifacts/phase1-release")
+              evidence_path = None
+
+          if evidence_path is None or not evidence_path.is_file():
+              add("- Evidence: **không có evidence**")
+              add("- Failing step: `Run release gate`")
+              safe_prefixes = (
+                  "primary failure:",
+                  "terminal failure:",
+                  "cleanup issue:",
+                  "finalization issue:",
+                  "non-authoritative run:",
+                  "phase1_release_gate:",
+              )
+              reported = [ln for ln in (out + "\n" + err).splitlines() if ln.startswith(safe_prefixes)]
+              for ln in reported:
+                  add(f"- CLI: `{ln}`")
+              if "PRECHECK_FAILURE" in err:
+                  add("- Stage: preflight (confirmed by CLI stderr)")
+              else:
+                  add("- Stage: not confirmed by CLI stderr")
+              problems.append("no evidence was written by this run")
+              finish()
+
+          data = json.loads(evidence_path.read_text())
+          run = data.get("run") or {}
+          authority = run.get("authority") or {}
+          scenarios = data.get("scenarios") or {}
+          proofs = data.get("proofs") or {}
+          retention = data.get("retention") or {}
+          validation = data.get("validation") or {}
+
+          add(f"- Evidence run_id: `{run.get('run_id')}`")
+          add(f"- Evidence git_sha: `{run.get('git_sha')}`")
+          add(f"- overall: **{data.get('overall')}**")
+          add(f"- exit_code (evidence): `{data.get('exit_code')}`")
+          add(
+              "- authority: authoritative=`{}` platform=`{}` reason=`{}`".format(
+                  authority.get("authoritative"), authority.get("platform"), authority.get("reason")
+              )
+          )
+
+          if run.get("git_sha") != sha:
+              problems.append("evidence git_sha does not equal GITHUB_SHA")
+          if data.get("overall") != "PASS":
+              problems.append("overall is not PASS")
+          if data.get("exit_code") != gate_exit:
+              problems.append("evidence exit_code differs from the gate process exit code")
+          if not (
+              authority.get("authoritative") is True
+              and authority.get("platform") == "linux"
+              and authority.get("reason") is None
+          ):
+              problems.append("authority is not authoritative Linux")
+
+          add()
+          add("### Scenarios")
+          add("| Scenario | Status |")
+          add("|---|---|")
+          passed = 0
+          for name in scenarios_required:
+              status = (scenarios.get(name) or {}).get("status", "MISSING")
+              if status == "PASS":
+                  passed += 1
+              add(f"| {name} | {status} |")
+          extra = sorted(set(scenarios) - set(scenarios_required))
+          if extra:
+              add(f"| unexpected: {len(extra)} | - |")
+              problems.append("unexpected scenario names present")
+          add()
+          add(f"Scenarios PASS: **{passed}/7**")
+          if passed != 7:
+              problems.append("not all seven scenarios are PASS")
+
+          add()
+          add("### Proofs (checked, values not shown)")
+          add("| Proof | Result |")
+          add("|---|---|")
+          proof_ok = 0
+
+          def proof(name, ok):
+              global proof_ok
+              proof_ok += 1 if ok else 0
+              add(f"| {name} | {'OK' if ok else 'FAILED'} |")
+
+          for key in ("package_sha256", "payload_sha256", "public_key_fingerprint"):
+              value = proofs.get(key)
+              proof(key, isinstance(value, str) and bool(hex64.match(value)))
+          signature = proofs.get("signature")
+          proof("signature", isinstance(signature, dict) and signature == {"verified": True})
+          outbox = proofs.get("outbox_to_inbox")
+          proof(
+              "outbox_to_inbox",
+              isinstance(outbox, dict)
+              and isinstance(outbox.get("event_uuid"), str)
+              and bool(uuid_re.match(outbox.get("event_uuid")))
+              and outbox.get("inbox_count") == 1
+              and outbox.get("node_state") == "DELIVERED"
+              and outbox.get("duplicate_idempotent") is True,
+          )
+          add()
+          add(f"Proofs OK: **{proof_ok}/5**")
+          if proof_ok != 5:
+              problems.append("not all five proofs are valid")
+
+          add()
+          add("### Validation and cleanup")
+          for key in ("clean_tree", "central_check", "node_check", "central_migration_drift", "node_migration_drift"):
+              add(f"- validation.{key}: `{validation.get(key)}`")
+          add(f"- cleanup_status: `{data.get('cleanup_status')}`")
+          add(f"- execution_resources_retained: `{retention.get('execution_resources_retained')}`")
+          if data.get("cleanup_status") != "clean" or retention.get("execution_resources_retained") is not False:
+              problems.append("cleanup is not clean")
+
+          first = True
+          for label in ("primary_failure", "cleanup_failure", "finalization_failure"):
+              failure = data.get(label)
+              if not failure:
+                  continue
+              if first:
+                  add()
+                  add("### Failures (sanitized fields from the evidence)")
+                  first = False
+              add(
+                  "- {}: category=`{}` stage=`{}` code=`{}`".format(
+                      label, failure.get("category"), failure.get("stage"), failure.get("code")
+                  )
+              )
+              problems.append(f"{label} is present")
+
+          finish()
+          PY
