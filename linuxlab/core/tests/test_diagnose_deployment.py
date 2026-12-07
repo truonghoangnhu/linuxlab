@@ -5,6 +5,7 @@ mutation, and JSON stdout is exactly one canonical report."""
 
 import io
 import json
+import urllib.request
 import uuid
 from unittest.mock import patch
 
@@ -22,8 +23,13 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 
 from linuxlab.core import diagnostics as d
+from linuxlab.core.diagnostics import build_diagnostic_context, diagnostic_providers
 from linuxlab.core.local_diagnostics import CoreDiagnosticProvider
 from linuxlab.core.models import DomainEvent
+from linuxlab.core.release_diagnostics import (
+    ReleaseDiagnosticsError,
+    validate_release_diagnostics,
+)
 from linuxlab.sync.authentication import issue_node_registration
 from linuxlab.sync.models import (
     REGISTRATION_ACTIVE,
@@ -32,6 +38,13 @@ from linuxlab.sync.models import (
     OutboxMessage,
     _insert_immutable_row,
 )
+from linuxlab.sync.probe import CentralProbeResult
+from linuxlab.sync.transports import _TRANSPORT_OPENER
+
+# Captured at import time, before any fixture runs, so the teardown-proof
+# test at the end of this module can compare against the real originals.
+_ORIGINAL_OPENER_OPEN = urllib.request.OpenerDirector.open
+_ORIGINAL_URLOPEN = urllib.request.urlopen
 
 pytestmark = pytest.mark.django_db
 
@@ -46,12 +59,20 @@ def _write_trust_key(tmp_path):
 
 
 def _poison_network(monkeypatch):
+    """Zero-network poison. Patching the CLASS method OpenerDirector.open is
+    what every opener instance -- including the transport's private
+    _TRANSPORT_OPENER -- resolves `.open` through, so the instance is never
+    patched separately (Fix Round 1, T10-I2): an instance-level monkeypatch
+    layered over the class patch would record the already-poisoned bound
+    method as its "original" and restore it as an instance shadow attribute
+    that outlives the test."""
+
     def _forbidden(*args, **kwargs):
         raise AssertionError("LOCAL diagnostics must never call Central")
 
+    assert "open" not in vars(_TRANSPORT_OPENER)
     monkeypatch.setattr("urllib.request.OpenerDirector.open", _forbidden)
     monkeypatch.setattr("urllib.request.urlopen", _forbidden)
-    monkeypatch.setattr("linuxlab.sync.transports._TRANSPORT_OPENER.open", _forbidden)
 
 
 def _persistent_rows():
@@ -250,6 +271,35 @@ def test_central_never_reports_node_sync_policy(central_local, settings):
     assert CONFIG_SENTINEL not in stdout
 
 
+def test_disabled_node_with_malformed_require_probe_never_passes(node_local, settings):
+    # Fix Round 1 (T10-I1): outbound sync typed False, but the Node release-
+    # probe policy is malformed -- with healthy core diagnostics this must
+    # still be a policy FAIL, never a silent PASS, and NODE_REGISTRATION is
+    # not inferred from it.
+    settings.LINUXLAB_SYNC_ENABLED = False
+    settings.LINUXLAB_REQUIRE_CENTRAL_PROBE_FOR_RELEASE = CONFIG_SENTINEL
+    settings.LINUXLAB_SYNC_SECRET = None
+    settings.LINUXLAB_CENTRAL_URL = None
+    settings.LINUXLAB_CAN_RUN_SYNC_WORKER = False
+    before = _persistent_rows()
+
+    stdout, stderr, error = _run_expecting_failure("--mode", "local", "--format", "json")
+
+    report = _json_report(stdout)
+    checks = {c["code"]: c for c in report["checks"]}
+    assert checks["DB_CONNECTIVITY"]["status"] == "PASS"
+    assert checks["SCHEMA_STATE"]["status"] == "PASS"
+    assert checks["SYNC_RETRY_POLICY"]["status"] == "FAIL"
+    assert checks["SYNC_RETRY_POLICY"]["details"]["error_code"] == "SYNC_CONFIG_INVALID_VALUE"
+    assert "NODE_REGISTRATION" not in checks
+    assert report["overall_status"] == "FAIL"
+    assert error.returncode == 1
+    everything = stdout + stderr + str(error)
+    assert CONFIG_SENTINEL not in everything
+    assert "Traceback" not in everything
+    assert _persistent_rows() == before
+
+
 # --- defaults, JSON contract, text/JSON semantic equality -------------------
 
 
@@ -357,20 +407,6 @@ def test_database_failure_fails_both_core_checks_via_command(node_local):
 # --- unavailable modes / invalid invocation ---------------------------------
 
 
-@pytest.mark.parametrize("mode", ["remote", "release"])
-def test_remote_and_release_are_rejected_before_any_check(node_local, monkeypatch, mode):
-    with (
-        patch("linuxlab.core.management.commands.diagnose_deployment.diagnose_deployment") as run,
-        patch("linuxlab.core.management.commands.diagnose_deployment.build_diagnostic_context") as ctx,
-    ):
-        stdout, _stderr, error = _run_expecting_failure("--mode", mode, "--format", "json")
-    run.assert_not_called()
-    ctx.assert_not_called()
-    assert stdout == ""
-    assert error.returncode == 2
-    assert str(error) == "diagnostic mode is not available in this release"
-
-
 @pytest.mark.parametrize(
     "argv",
     [
@@ -412,6 +448,14 @@ class _ExplodingProvider:
 
     def checks(self, context):
         raise RuntimeError(RAW_BODY_SENTINEL)
+
+
+class _ExplodingSigningProvider(_ExplodingProvider):
+    """Stands in for the real publication factory in a REAL registry
+    (Task 11: every one of the eight codes is now owned by a real
+    provider, so a fake must replace an owner rather than add a code)."""
+
+    codes = frozenset({"SIGNING_KEY"})
 
 
 def test_unexpected_provider_failure_is_contained_in_command_output(
@@ -518,7 +562,9 @@ def test_sentinels_never_leak_through_any_output_channel(
     trust_path.write_bytes(b"TRUST_PEM_SENTINEL")
     monkeypatch.setattr("linuxlab.sync.trust._TRUST_ANCHOR_PATH", trust_path)
     real_factories = dict(d._factories)
-    monkeypatch.setattr(d, "_factories", {**real_factories, "zz_fake": _ExplodingProvider})
+    monkeypatch.setattr(
+        d, "_factories", {**real_factories, "publication": _ExplodingSigningProvider}
+    )
 
     stdout, stderr, error = _run_expecting_failure("--format", "json")
     text_stdout, text_stderr, text_error = _run_expecting_failure("--format", "text")
@@ -639,3 +685,299 @@ def test_report_stays_within_contract_limits_for_a_large_inventory(central_local
         assert len(json.dumps(check["details"]).encode("utf-8")) <= 4096
     registration = {c["code"]: c for c in report["checks"]}["NODE_REGISTRATION"]
     assert registration["details"] == {"node_count": 40, "invalid_count": 0}
+
+
+# --- Fix Round 1 (T10-I2): fixture teardown leaves global state exact -------
+# Runs last in this module (file order), after every fixture-using test.
+
+
+def test_network_poison_fixture_leaves_no_opener_state_behind():
+    assert "open" not in vars(_TRANSPORT_OPENER)
+    assert urllib.request.OpenerDirector.open is _ORIGINAL_OPENER_OPEN
+    assert urllib.request.urlopen is _ORIGINAL_URLOPEN
+
+
+def test_network_poison_is_still_effective_for_the_transport_opener(monkeypatch):
+    _poison_network(monkeypatch)
+    with pytest.raises(AssertionError, match="never call Central"):
+        _TRANSPORT_OPENER.open("https://central.example.org/api/v1/sync/events/")
+
+
+# --- Corrective B Task 11: REMOTE mode (Node only) ---------------------------
+
+
+_ACCEPTED_PROBE = CentralProbeResult(reachable=True, accepted=True, http_status=200)
+_UNREACHABLE_PROBE = CentralProbeResult(
+    reachable=False, accepted=False, error_code="PROBE_UNREACHABLE"
+)
+
+
+class _ProbeSpy:
+    def __init__(self, result):
+        self.result = result
+        self.calls = []
+
+    def __call__(self, credentials, *, opener=None):
+        self.calls.append(credentials)
+        return self.result
+
+
+@pytest.fixture
+def probe(monkeypatch):
+    spy = _ProbeSpy(_ACCEPTED_PROBE)
+    monkeypatch.setattr("linuxlab.sync.diagnostics.probe_central", spy)
+    return spy
+
+
+def test_node_remote_json_reports_both_remote_checks_and_keeps_local_warn(node_local, probe):
+    before = _persistent_rows()
+
+    from contextlib import ExitStack
+
+    with ExitStack() as stack:
+        spies = [
+            stack.enter_context(patch(target, side_effect=AssertionError("mutation")))
+            for target in _MUTATION_TARGETS
+        ]
+        stdout, stderr = _run("--mode", "remote", "--format", "json")
+
+    for spy in spies:
+        spy.assert_not_called()
+    report = _json_report(stdout)
+    checks = {c["code"]: c for c in report["checks"]}
+    assert report["mode"] == "remote"
+    assert set(checks) == {
+        "DB_CONNECTIVITY",
+        "SCHEMA_STATE",
+        "TRUST_KEY",
+        "NODE_REGISTRATION",
+        "SYNC_RETRY_POLICY",
+        "CENTRAL_CONNECTIVITY",
+        "CENTRAL_AUTH_ACCEPTANCE",
+    }
+    assert checks["CENTRAL_CONNECTIVITY"]["status"] == "PASS"
+    assert checks["CENTRAL_AUTH_ACCEPTANCE"]["status"] == "PASS"
+    assert checks["NODE_REGISTRATION"]["status"] == "WARN"
+    assert checks["NODE_REGISTRATION"]["details"]["authority_verified"] is False
+    assert report["overall_status"] == "WARN"
+    assert stderr == ""
+    assert len(probe.calls) == 1
+    assert NODE_SECRET_SENTINEL not in stdout
+    assert _persistent_rows() == before
+
+
+def test_node_remote_text_renders_the_same_remote_report(node_local, probe):
+    json_stdout, _ = _run("--mode", "remote", "--format", "json")
+    text_stdout, _ = _run("--mode", "remote", "--format", "text")
+    report = _json_report(json_stdout)
+    header, text_checks = _parse_text(text_stdout)
+    assert header["mode"] == "remote"
+    assert text_checks == {c["code"]: c for c in report["checks"]}
+    assert len(probe.calls) == 2  # exactly one probe per command invocation
+
+
+def test_node_remote_unreachable_central_emits_report_then_returncode_1(node_local, probe):
+    probe.result = _UNREACHABLE_PROBE
+    before = _persistent_rows()
+
+    stdout, _stderr, error = _run_expecting_failure("--mode", "remote", "--format", "json")
+
+    checks = {c["code"]: c for c in _json_report(stdout)["checks"]}
+    assert checks["CENTRAL_CONNECTIVITY"]["status"] == "FAIL"
+    assert checks["CENTRAL_AUTH_ACCEPTANCE"]["status"] == "FAIL"
+    assert error.returncode == 1
+    assert _persistent_rows() == before
+
+
+def test_node_remote_missing_probe_config_fails_both_with_zero_network(node_local, settings, probe):
+    settings.LINUXLAB_SYNC_ENABLED = False
+    settings.LINUXLAB_CENTRAL_URL = None
+
+    stdout, _stderr, error = _run_expecting_failure("--mode", "remote", "--format", "json")
+
+    checks = {c["code"]: c for c in _json_report(stdout)["checks"]}
+    assert checks["CENTRAL_CONNECTIVITY"]["details"] == {"error_code": "CONFIG_INVALID"}
+    assert checks["CENTRAL_AUTH_ACCEPTANCE"]["details"] == {"error_code": "CONFIG_INVALID"}
+    assert error.returncode == 1
+    assert probe.calls == []
+
+
+def test_central_remote_is_rejected_before_any_check_or_network(central_local, probe):
+    with (
+        patch("linuxlab.core.management.commands.diagnose_deployment.diagnose_deployment") as run,
+        patch("linuxlab.sync.configuration.load_sync_configuration") as config,
+    ):
+        stdout, _stderr, error = _run_expecting_failure("--mode", "remote", "--format", "json")
+    run.assert_not_called()
+    config.assert_not_called()
+    assert probe.calls == []
+    assert stdout == ""
+    assert error.returncode == 2
+    assert str(error) == "remote diagnostics are available only on the node profile"
+
+
+def test_local_mode_still_never_probes(node_local, probe):
+    stdout, _ = _run("--mode", "local", "--format", "json")
+    assert "CENTRAL_CONNECTIVITY" not in {c["code"] for c in _json_report(stdout)["checks"]}
+    assert probe.calls == []
+
+
+# --- Corrective B Task 12: RELEASE mode (both profiles; policy decides) -------
+
+_REJECTED_PROBE = CentralProbeResult(
+    reachable=True, accepted=False, http_status=401, error_code="AUTH_REJECTED"
+)
+_REMOTE = {"CENTRAL_CONNECTIVITY", "CENTRAL_AUTH_ACCEPTANCE"}
+
+
+def _validate_release_stdout(stdout, returncode=0):
+    return validate_release_diagnostics(
+        stdout, returncode, context=build_diagnostic_context("release"), providers=diagnostic_providers()
+    )
+
+
+def test_node_release_policy_false_offline_passes_required_local_checks(node_local, settings, probe):
+    settings.LINUXLAB_REQUIRE_CENTRAL_PROBE_FOR_RELEASE = False
+    before = _persistent_rows()
+
+    stdout, stderr = _run("--mode", "release", "--format", "json")
+
+    report = _json_report(stdout)
+    checks = {c["code"]: c for c in report["checks"]}
+    assert report["mode"] == "release"
+    assert set(checks) == {
+        "DB_CONNECTIVITY", "SCHEMA_STATE", "TRUST_KEY", "NODE_REGISTRATION", "SYNC_RETRY_POLICY"
+    }
+    assert checks["NODE_REGISTRATION"]["status"] == "WARN"
+    assert report["overall_status"] == "WARN"
+    assert stderr == ""
+    assert probe.calls == []  # policy false: neither remote check runs
+    assert _persistent_rows() == before
+    # The very same stdout passes the canonical release validator (WARN allowed).
+    assert _validate_release_stdout(stdout).overall_status == "WARN"
+
+
+def test_node_release_policy_false_with_sync_disabled_needs_no_credentials(node_local, settings, probe):
+    settings.LINUXLAB_SYNC_ENABLED = False
+    settings.LINUXLAB_REQUIRE_CENTRAL_PROBE_FOR_RELEASE = False
+    settings.LINUXLAB_SYNC_SECRET = None
+    settings.LINUXLAB_CENTRAL_URL = None
+
+    stdout, _ = _run("--mode", "release", "--format", "json")
+
+    report = _json_report(stdout)
+    assert {c["code"] for c in report["checks"]} == {"DB_CONNECTIVITY", "SCHEMA_STATE", "TRUST_KEY"}
+    assert report["overall_status"] == "PASS"
+    assert probe.calls == []
+    assert _validate_release_stdout(stdout).overall_status == "PASS"
+
+
+def test_node_release_policy_true_requires_and_runs_one_probe(node_local, settings, probe):
+    settings.LINUXLAB_REQUIRE_CENTRAL_PROBE_FOR_RELEASE = True
+
+    stdout, _ = _run("--mode", "release", "--format", "json")
+
+    report = _json_report(stdout)
+    checks = {c["code"]: c for c in report["checks"]}
+    assert _REMOTE <= set(checks)
+    assert checks["CENTRAL_CONNECTIVITY"]["status"] == "PASS"
+    assert checks["CENTRAL_AUTH_ACCEPTANCE"]["status"] == "PASS"
+    assert checks["NODE_REGISTRATION"]["status"] == "WARN"
+    assert len(probe.calls) == 1
+    assert _validate_release_stdout(stdout).overall_status == "WARN"
+
+
+def test_node_release_policy_true_offline_fails_and_readiness_stays_up(node_local, settings, probe, client):
+    settings.LINUXLAB_REQUIRE_CENTRAL_PROBE_FOR_RELEASE = True
+    probe.result = _UNREACHABLE_PROBE
+    before = _persistent_rows()
+
+    stdout, _stderr, error = _run_expecting_failure("--mode", "release", "--format", "json")
+
+    checks = {c["code"]: c for c in _json_report(stdout)["checks"]}
+    assert checks["CENTRAL_CONNECTIVITY"]["status"] == "FAIL"
+    assert checks["CENTRAL_AUTH_ACCEPTANCE"]["status"] == "FAIL"
+    assert error.returncode == 1
+    with pytest.raises(ReleaseDiagnosticsError):
+        _validate_release_stdout(stdout, error.returncode)
+    with pytest.raises(ReleaseDiagnosticsError):
+        _validate_release_stdout(stdout, 0)  # overall FAIL fails closed regardless
+    assert _persistent_rows() == before
+    responses = [client.get(path) for path in ("/ready/", "/readyz")]
+    assert [r.status_code for r in responses] == [200, 200]
+
+
+def test_node_release_policy_true_rejecting_central_fails_auth(node_local, settings, probe):
+    settings.LINUXLAB_REQUIRE_CENTRAL_PROBE_FOR_RELEASE = True
+    probe.result = _REJECTED_PROBE
+    stdout, _stderr, error = _run_expecting_failure("--mode", "release", "--format", "json")
+    checks = {c["code"]: c for c in _json_report(stdout)["checks"]}
+    assert checks["CENTRAL_CONNECTIVITY"]["status"] == "PASS"
+    assert checks["CENTRAL_AUTH_ACCEPTANCE"]["status"] == "FAIL"
+    assert error.returncode == 1
+
+
+@pytest.mark.parametrize("policy", ["maybe", CONFIG_SENTINEL])
+def test_node_release_malformed_policy_fails_closed(node_local, settings, probe, policy):
+    settings.LINUXLAB_REQUIRE_CENTRAL_PROBE_FOR_RELEASE = policy
+    stdout, stderr, error = _run_expecting_failure("--mode", "release", "--format", "json")
+    checks = {c["code"]: c for c in _json_report(stdout)["checks"]}
+    assert checks["SYNC_RETRY_POLICY"]["status"] == "FAIL"
+    assert error.returncode == 1
+    assert probe.calls == []
+    assert CONFIG_SENTINEL not in stdout + stderr + str(error)
+
+
+@pytest.mark.parametrize("policy", [True, "maybe"])
+def test_central_release_ignores_node_policy_and_never_probes(central_local, settings, probe, policy):
+    settings.LINUXLAB_REQUIRE_CENTRAL_PROBE_FOR_RELEASE = policy
+
+    stdout, _ = _run("--mode", "release", "--format", "json")
+
+    report = _json_report(stdout)
+    checks = {c["code"]: c for c in report["checks"]}
+    assert report["profile"] == "central"
+    assert report["mode"] == "release"
+    assert set(checks) == {"DB_CONNECTIVITY", "SCHEMA_STATE", "SIGNING_KEY", "NODE_REGISTRATION"}
+    assert probe.calls == []
+    assert _validate_release_stdout(stdout).overall_status == "PASS"
+
+
+def test_release_text_renders_the_same_report(node_local, settings, probe):
+    settings.LINUXLAB_REQUIRE_CENTRAL_PROBE_FOR_RELEASE = True
+    json_stdout, _ = _run("--mode", "release", "--format", "json")
+    text_stdout, _ = _run("--mode", "release", "--format", "text")
+    report = _json_report(json_stdout)
+    header, text_checks = _parse_text(text_stdout)
+    assert header["mode"] == "release"
+    assert text_checks == {c["code"]: c for c in report["checks"]}
+    assert len(probe.calls) == 2
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("--mode", "release", "--require-central-probe", "false"),
+        ("--mode", "release", "--no-remote"),
+        ("--mode", "release", "--skip-check", "CENTRAL_CONNECTIVITY"),
+        ("--mode", "release", "--force"),
+    ],
+)
+def test_no_cli_switch_can_override_release_policy(node_local, settings, probe, argv):
+    settings.LINUXLAB_REQUIRE_CENTRAL_PROBE_FOR_RELEASE = True
+    probe.result = _UNREACHABLE_PROBE
+    out = io.StringIO()
+    with pytest.raises((CommandError, SystemExit)):
+        call_command("diagnose_deployment", *argv, stdout=out)
+    assert out.getvalue() == ""
+    assert probe.calls == []
+
+
+def test_release_sentinels_never_leak(node_local, settings, probe, caplog, tmp_path):
+    settings.LINUXLAB_REQUIRE_CENTRAL_PROBE_FOR_RELEASE = True
+    settings.LINUXLAB_CENTRAL_URL = f"https://central.example.org/#{AUTHORIZATION_SENTINEL}"
+    stdout, stderr, error = _run_expecting_failure("--mode", "release", "--format", "json")
+    everything = stdout + stderr + str(error) + repr(error) + caplog.text
+    for sentinel in (NODE_SECRET_SENTINEL, "AUTHZ_SENTINEL", "Bearer", str(tmp_path)):
+        assert sentinel not in everything
+    assert probe.calls == []

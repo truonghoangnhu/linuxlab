@@ -25,6 +25,15 @@ sudo journalctl -u linuxlab-central -n 200 --no-pager
 
 (Substitute the Node's own host/port and `linuxlab-node` for a Node.)
 
+For steps 5–9, the read-only diagnostics command reports each check by
+name without changing anything (`--mode remote`, Node only, adds the
+Central connectivity/credential probe):
+
+```
+DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py diagnose_deployment
+DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py diagnose_deployment --mode remote
+```
+
 `/healthz` proves only that the process is alive — it never touches the
 database. `/readyz` proves database connectivity, migration-state
 compatibility, valid profile, and required configuration for that profile
@@ -79,25 +88,35 @@ DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py sync_ev
 A `protocol_fault` in the summary means Central rejected a batch as
 malformed (HTTP 400) — check `LINUXLAB_CENTRAL_URL` and application
 version compatibility. An `auth_fault` means a credential problem — see
-above.
+above. In both cases the events attempted in that cycle are now
+`dead_letter` and must be requeued once the cause is fixed.
 
 ## Package import fails / signature verification fails
 
 Package verification is deliberately fail-closed: an invalid signature
 means the existing active package is left unchanged and no partial
-package state is created. Confirm the `.llpkg` was actually built and
-signed by Central against the trusted public key the Node expects — see
-the known Phase 1 limitation noted in [central.md](central.md) and
-[node.md](node.md) (there is currently no operator CLI for this step; it
-requires engineering support).
+package state is created. Run `manage_node_package verify` on the file
+(see [node.md](node.md)) and read its message: `trust anchor unavailable`
+means the Node's public key file is missing or unreadable at its fixed
+path, while `package verification failed` means the archive was not
+signed by the private key matching that public key, or was altered after
+signing. Confirm the `.llpkg` was built by `manage_central_package build`
+on the Central whose public key this Node trusts — see
+[central.md](central.md) and [configuration.md](configuration.md).
 
 ## Outbox remains `PENDING`
 
 See [sync-operations.md](sync-operations.md) "Diagnosing pending /
 dead-letter state" and "HTTP 400 vs 413" — a pending event is normal
-during an outage or an invalid credential; it only indicates a real
-problem once Central is reachable, the credential is valid, and the
-worker has actually run.
+during an outage; it only indicates a real problem once Central is
+reachable, the credential is valid, and the worker has actually run.
+
+## Outbox events are `dead_letter` after an outage
+
+Expected once the retry budget is exhausted or the credential was
+rejected — see "Central unreachable / Node offline" and "Requeue" in
+[sync-operations.md](sync-operations.md). The events are intact; requeue
+each one after the cause is fixed.
 
 ## Release gate fails
 

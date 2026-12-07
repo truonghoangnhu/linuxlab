@@ -1,0 +1,485 @@
+name: phase1-release-gate
+run-name: Phase 1 RELEASE gate for ${{ inputs.candidate_sha }}
+
+# Manual operation only (ADR-015 section 4). Dispatch this workflow from the
+# branch whose tip is the release candidate (normally main) and pass that
+# commit's full 40-character SHA as candidate_sha. The run continues only if
+# candidate_sha == github.sha == the checked-out HEAD, and the evidence's own
+# run.git_sha is checked against the same value afterwards.
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: >-
+          Full 40-character SHA of the release candidate. Must equal the commit
+          this run is dispatched on.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phase1-release-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  release-gate:
+    name: Phase 1 RELEASE gate (7 scenarios)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # ADR-015 section 5, D-04: release approval through a GitHub Environment
+    # whose required reviewer is the Owner. The required reviewer is a
+    # repository setting; this file can only name the environment.
+    environment: phase1-release
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: linuxlab
+          POSTGRES_PASSWORD: linuxlab-ci
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U linuxlab -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      POSTGRES_USER: linuxlab
+      POSTGRES_PASSWORD: linuxlab-ci
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: "5432"
+      DJANGO_SECRET_KEY: ci-only-not-a-secret
+      DJANGO_DEBUG: "false"
+
+    steps:
+      - name: Validate candidate SHA input
+        env:
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          if ! printf '%s' "${CANDIDATE_SHA}" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::candidate_sha must be a full 40-character lowercase hex SHA"
+            exit 1
+          fi
+          echo "candidate_sha: ${CANDIDATE_SHA}"
+          echo "GITHUB_SHA:    ${GITHUB_SHA}"
+          if [ "${CANDIDATE_SHA}" != "${GITHUB_SHA}" ]; then
+            echo "::error::candidate_sha (${CANDIDATE_SHA}) is not the dispatched commit (${GITHUB_SHA})"
+            exit 1
+          fi
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # The release-gate helpers call .venv/bin/python directly
+      # (scripts/release_gate/e2e_support.py), so CI uses the same layout.
+      - name: Create .venv and install
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -e ".[dev]"
+
+      - name: Verify checked-out SHA
+        env:
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          head_sha="$(git rev-parse HEAD)"
+          echo "candidate_sha:      ${CANDIDATE_SHA}"
+          echo "GITHUB_SHA:         ${GITHUB_SHA}"
+          echo "git rev-parse HEAD: ${head_sha}"
+          {
+            echo "## Phase 1 RELEASE gate"
+            echo
+            echo "- candidate_sha (input): \`${CANDIDATE_SHA}\`"
+            echo "- GITHUB_SHA: \`${GITHUB_SHA}\`"
+            echo "- git rev-parse HEAD: \`${head_sha}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${head_sha}" != "${GITHUB_SHA}" ] || [ "${head_sha}" != "${CANDIDATE_SHA}" ]; then
+            echo "::error::candidate_sha, GITHUB_SHA and the checked-out HEAD are not all the same commit"
+            exit 1
+          fi
+
+      # The gate's own exit code is this step's exit code. The CLI prints only
+      # sanitized fields on stdout/stderr (scripts/phase1_release_gate.py).
+      - name: Run release gate
+        id: gate
+        run: |
+          set +e
+          .venv/bin/python scripts/phase1_release_gate.py \
+            > "${RUNNER_TEMP}/gate.out" 2> "${RUNNER_TEMP}/gate.err"
+          code=$?
+          cat "${RUNNER_TEMP}/gate.out"
+          cat "${RUNNER_TEMP}/gate.err" >&2
+          echo "exit_code=${code}" >> "$GITHUB_OUTPUT"
+          exit "${code}"
+
+      # Reads ONLY the evidence pair this run's own CLI invocation reported.
+      # Writes selected fields to the run summary (never the file contents),
+      # checks both files for credential material, and decides whether the
+      # pair may be uploaded.
+      - name: Check and summarize release evidence
+        id: evidence
+        if: ${{ !cancelled() && steps.gate.outputs.exit_code != '' }}
+        env:
+          GATE_EXIT: ${{ steps.gate.outputs.exit_code }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          .venv/bin/python - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          gate_exit = int(os.environ["GATE_EXIT"])
+          candidate = os.environ["CANDIDATE_SHA"]
+          github_sha = os.environ["GITHUB_SHA"]
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+          out = (tmp / "gate.out").read_text(errors="replace")
+          err = (tmp / "gate.err").read_text(errors="replace")
+
+          JSON_NAME = "release-evidence.json"
+          MD_NAME = "release-evidence.md"
+          MAX_BYTES = 1024 * 1024
+          sha_re = re.compile(r"^[0-9a-f]{40}\Z")
+          run_id_re = re.compile(r"^[a-z][a-z0-9_]{0,40}\Z")
+          hex64 = re.compile(r"^[0-9a-f]{64}\Z")
+          uuid_re = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+          scenarios_required = (
+              "happy_path",
+              "n1_tampered_replacement",
+              "n2_revoked_credential",
+              "n3_ack_lost_real_proxy",
+              "n4_central_unavailable",
+              "n5_node_restart",
+              "backup_restore_smoke",
+          )
+
+          lines = []
+          problems = []  # PASS conditions that are not met
+          blockers = []  # reasons the evidence pair must not be uploaded
+          outputs = {"upload": "false"}
+
+          def add(text=""):
+              lines.append(text)
+
+          def shown_sha(value):
+              return value if isinstance(value, str) and sha_re.match(value) else "<missing or malformed>"
+
+          def finish():
+              if blockers:
+                  add()
+                  add("### Evidence not uploaded")
+                  for blocker in blockers:
+                      add(f"- {blocker}")
+              if problems:
+                  add()
+                  add("### PASS conditions not met")
+                  for problem in problems:
+                      add(f"- {problem}")
+              text = "\n".join(lines) + "\n"
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as handle:
+                  handle.write(text)
+              print(text)
+              with open(os.environ["GITHUB_OUTPUT"], "a") as handle:
+                  for key, value in outputs.items():
+                      handle.write(f"{key}={value}\n")
+              if gate_exit == 0 and (problems or blockers):
+                  print("::error::gate exited 0 but the evidence does not satisfy the PASS and storage conditions")
+                  sys.exit(1)
+              if any(blocker.startswith("credential check") for blocker in blockers):
+                  print("::error::credential material detected in the release evidence; upload stopped")
+                  sys.exit(1)
+              sys.exit(0)
+
+          def cli_path(label):
+              match = re.search(rf"^evidence \({label}\): (.+)$", out, re.MULTILINE)
+              return Path(match.group(1).strip()) if match else None
+
+          def scan(label, text):
+              """Returns rule names only -- never the matched text."""
+              found = []
+              for name in ("POSTGRES_PASSWORD", "DJANGO_SECRET_KEY"):
+                  value = os.environ.get(name, "")
+                  if len(value) >= 6 and value in text:
+                      found.append(f"credential check: {label} contains the value of {name}")
+              rules = (
+                  ("a PEM block marker", r"-----BEGIN [A-Z0-9 ]+-----"),
+                  ("a private key marker", r"PRIVATE KEY"),
+                  ("a URL with embedded credentials", r"[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@]+:[^/\s@]+@"),
+                  ("a bearer token", r"(?i)\bbearer\s+[A-Za-z0-9._~+/=\-]{16,}"),
+              )
+              for name, pattern in rules:
+                  if re.search(pattern, text):
+                      found.append(f"credential check: {label} contains {name}")
+              assignment = re.compile(
+                  r"(?i)\b[\w\-]*(?:password|passwd|secret|token)[\"']?\s*[:=]\s*[\"']?([^\s\"',}]+)"
+              )
+              harmless = {"true", "false", "null", "none", "[redacted]"}
+              for match in assignment.finditer(text):
+                  value = match.group(1).lower()
+                  if value in harmless or re.fullmatch(r"[0-9.]+", value):
+                      continue
+                  found.append(f"credential check: {label} contains a password/secret/token assignment")
+                  break
+              return found
+
+          add(f"- Gate exit code: `{gate_exit}`")
+
+          json_path = cli_path("json")
+          md_path = cli_path("markdown")
+          if json_path is None or not json_path.is_file():
+              add("- Evidence: **không có evidence**")
+              add("- Failing step: `Run release gate`")
+              safe_prefixes = (
+                  "primary failure:",
+                  "terminal failure:",
+                  "cleanup issue:",
+                  "finalization issue:",
+                  "non-authoritative run:",
+                  "phase1_release_gate:",
+              )
+              for ln in (out + "\n" + err).splitlines():
+                  if ln.startswith(safe_prefixes):
+                      add(f"- CLI: `{ln}`")
+              if "PRECHECK_FAILURE" in err:
+                  add("- Stage: preflight (confirmed by CLI stderr)")
+              else:
+                  add("- Stage: not confirmed by CLI stderr")
+              problems.append("no evidence was written by this run")
+              finish()
+
+          # --- the pair must be exactly this run's two files -------------------
+          expected_root = workspace / "artifacts" / "phase1-release"
+          run_dir = json_path.parent
+          run_id = run_dir.name
+          cli_run_id = re.search(r"^run_id: (.+)$", out, re.MULTILINE)
+          pair_ok = True
+
+          def pair_fail(reason):
+              global pair_ok
+              pair_ok = False
+              blockers.append(f"pair check: {reason}")
+
+          if run_dir.resolve().parent != expected_root or not run_id_re.match(run_id):
+              pair_fail("the evidence directory is not artifacts/phase1-release/<run_id>")
+          if cli_run_id is None or cli_run_id.group(1).strip() != run_id:
+              pair_fail("the CLI run_id does not match the evidence directory")
+          if json_path.name != JSON_NAME:
+              pair_fail("unexpected JSON file name")
+          if md_path is None or md_path.name != MD_NAME or md_path.parent != run_dir:
+              pair_fail("the Markdown file is missing or is not beside the JSON file")
+
+          contents = {}
+          if pair_ok:
+              for path in (json_path, md_path):
+                  if path.is_symlink() or not path.is_file():
+                      pair_fail(f"{path.name} is not a regular file")
+                      continue
+                  raw = path.read_bytes()
+                  if not 0 < len(raw) <= MAX_BYTES:
+                      pair_fail(f"{path.name} has an unexpected size")
+                      continue
+                  try:
+                      contents[path.name] = (raw, raw.decode("utf-8"))
+                  except UnicodeDecodeError:
+                      pair_fail(f"{path.name} is not UTF-8")
+
+          # --- credential check on both files, before any upload ---------------
+          for name in (JSON_NAME, MD_NAME):
+              if name in contents:
+                  blockers.extend(scan(name, contents[name][1]))
+
+          data = None
+          if JSON_NAME in contents:
+              try:
+                  data = json.loads(contents[JSON_NAME][1])
+              except ValueError:
+                  pair_fail(f"{JSON_NAME} is not valid JSON")
+              if data is not None and not isinstance(data, dict):
+                  pair_fail(f"{JSON_NAME} is not a JSON object")
+                  data = None
+          if data is None:
+              problems.append("the evidence JSON could not be read")
+              finish()
+
+          run = data.get("run") or {}
+          if run.get("run_id") != run_id:
+              pair_fail("run.run_id in the JSON does not match the evidence directory")
+          if MD_NAME in contents:
+              first_line = contents[MD_NAME][1].splitlines()[0] if contents[MD_NAME][1] else ""
+              if first_line != f"# Phase 1 Release Evidence — {run_id}":
+                  pair_fail("the Markdown heading does not name this run")
+
+          # --- selected fields ---------------------------------------------------
+          authority = run.get("authority") or {}
+          scenarios = data.get("scenarios") or {}
+          proofs = data.get("proofs") or {}
+          retention = data.get("retention") or {}
+          validation = data.get("validation") or {}
+          evidence_sha = run.get("git_sha")
+
+          add(f"- Evidence run_id: `{run_id}`")
+          add(f"- Evidence git_sha: `{shown_sha(evidence_sha)}`")
+          add(f"- overall: **{data.get('overall')}**")
+          add(f"- exit_code (evidence): `{data.get('exit_code')}`")
+          add(
+              "- authority: authoritative=`{}` platform=`{}` reason=`{}`".format(
+                  authority.get("authoritative"), authority.get("platform"), authority.get("reason")
+              )
+          )
+
+          if not (evidence_sha == candidate == github_sha):
+              problems.append(
+                  "SHA mismatch: candidate_sha={} GITHUB_SHA={} evidence git_sha={}".format(
+                      shown_sha(candidate), shown_sha(github_sha), shown_sha(evidence_sha)
+                  )
+              )
+          if data.get("overall") != "PASS":
+              problems.append("overall is not PASS")
+          if data.get("exit_code") != gate_exit:
+              problems.append("evidence exit_code differs from the gate process exit code")
+          if not (
+              authority.get("authoritative") is True
+              and authority.get("platform") == "linux"
+              and authority.get("reason") is None
+          ):
+              problems.append("authority is not authoritative Linux")
+
+          add()
+          add("### Scenarios")
+          add("| Scenario | Status |")
+          add("|---|---|")
+          passed = 0
+          for name in scenarios_required:
+              entry = scenarios.get(name)
+              status = entry.get("status", "MISSING") if isinstance(entry, dict) else "MISSING"
+              if status == "PASS":
+                  passed += 1
+              add(f"| {name} | {status if status in ('PASS', 'FAIL', 'MISSING') else 'OTHER'} |")
+          extra = sorted(set(scenarios) - set(scenarios_required))
+          if extra:
+              add(f"| unexpected: {len(extra)} | - |")
+              problems.append("unexpected scenario names present")
+          add()
+          add(f"Scenarios PASS: **{passed}/7**")
+          if passed != 7:
+              problems.append("not all seven scenarios are PASS")
+
+          add()
+          add("### Proofs (checked, values not shown)")
+          add("| Proof | Result |")
+          add("|---|---|")
+          proof_results = []
+          for key in ("package_sha256", "payload_sha256", "public_key_fingerprint"):
+              value = proofs.get(key)
+              proof_results.append((key, isinstance(value, str) and bool(hex64.match(value))))
+          proof_results.append(("signature", proofs.get("signature") == {"verified": True}))
+          outbox = proofs.get("outbox_to_inbox")
+          proof_results.append(
+              (
+                  "outbox_to_inbox",
+                  isinstance(outbox, dict)
+                  and isinstance(outbox.get("event_uuid"), str)
+                  and bool(uuid_re.match(outbox.get("event_uuid")))
+                  and outbox.get("inbox_count") == 1
+                  and outbox.get("node_state") == "DELIVERED"
+                  and outbox.get("duplicate_idempotent") is True,
+              )
+          )
+          for key, ok in proof_results:
+              add(f"| {key} | {'OK' if ok else 'FAILED'} |")
+          proof_ok = sum(1 for _, ok in proof_results if ok)
+          add()
+          add(f"Proofs OK: **{proof_ok}/5**")
+          if proof_ok != 5:
+              problems.append("not all five proofs are valid")
+
+          add()
+          add("### Validation and cleanup")
+          for key in ("clean_tree", "central_check", "node_check", "central_migration_drift", "node_migration_drift"):
+              add(f"- validation.{key}: `{validation.get(key)}`")
+          add(f"- cleanup_status: `{data.get('cleanup_status')}`")
+          add(f"- execution_resources_retained: `{retention.get('execution_resources_retained')}`")
+          if data.get("cleanup_status") != "clean" or retention.get("execution_resources_retained") is not False:
+              problems.append("cleanup is not clean")
+
+          first = True
+          for label in ("primary_failure", "cleanup_failure", "finalization_failure"):
+              failure = data.get(label)
+              if not isinstance(failure, dict):
+                  continue
+              if first:
+                  add()
+                  add("### Failures (sanitized fields from the evidence)")
+                  first = False
+              add(
+                  "- {}: category=`{}` stage=`{}` code=`{}`".format(
+                      label, failure.get("category"), failure.get("stage"), failure.get("code")
+                  )
+              )
+              problems.append(f"{label} is present")
+
+          # --- upload decision ---------------------------------------------------
+          add()
+          add("### Evidence files")
+          if not blockers and set(contents) == {JSON_NAME, MD_NAME}:
+              for name in (JSON_NAME, MD_NAME):
+                  raw = contents[name][0]
+                  add(f"- `{name}`: {len(raw)} bytes, sha256 `{hashlib.sha256(raw).hexdigest()}`")
+              add("- Credential check: passed for both files")
+              add(f"- To be uploaded unchanged as artifact `phase1-release-evidence-{run_id}` (30 days)")
+              relative_dir = run_dir.resolve().relative_to(workspace)
+              outputs.update(
+                  {
+                      "upload": "true",
+                      "run_id": run_id,
+                      "json_path": str(relative_dir / JSON_NAME),
+                      "md_path": str(relative_dir / MD_NAME),
+                  }
+              )
+          else:
+              add("- Not uploaded (see below)")
+
+          finish()
+          PY
+
+      # Exactly the two evidence files of this run, byte for byte. Nothing
+      # else under artifacts/ and no raw logs, dumps or keys are included.
+      - name: Upload release evidence
+        id: upload
+        if: ${{ !cancelled() && steps.evidence.outputs.upload == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phase1-release-evidence-${{ steps.evidence.outputs.run_id }}
+          path: |
+            ${{ steps.evidence.outputs.json_path }}
+            ${{ steps.evidence.outputs.md_path }}
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Record uploaded artifact
+        if: ${{ !cancelled() && steps.upload.outcome == 'success' }}
+        env:
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+        run: |
+          {
+            echo
+            echo "### Uploaded artifact"
+            echo "- Artifact ID: \`${ARTIFACT_ID}\`"
+            echo "- URL: ${ARTIFACT_URL}"
+          } >> "$GITHUB_STEP_SUMMARY"

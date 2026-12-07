@@ -57,7 +57,14 @@ def _working_tree_is_clean() -> bool:
 
 
 @pytest.mark.skipif(not _working_tree_is_clean(), reason="requires a clean working tree (real preflight)")
-def test_keep_on_failure_integration_destroys_execution_resources_and_retains_only_sanitized_evidence(tmp_path):
+def test_keep_on_failure_integration_destroys_execution_resources_and_retains_only_sanitized_evidence(
+    tmp_path, monkeypatch
+):
+    # --keep-on-failure is rejected when CI=true (T15-D21,
+    # assert_keep_on_failure_allowed). This test exercises the
+    # local-development path, so it must not inherit a CI runner's CI=true.
+    monkeypatch.delenv("CI", raising=False)
+
     def _controlled_failure(deployment):
         raise AssertionError("integration test: controlled scenario failure")
 
