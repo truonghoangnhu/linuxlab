@@ -26,17 +26,41 @@ own page-revision workflow and is editorial state, not a LinuxLab
 published version — a Wagtail "published" page revision is not yet an
 immutable `PublicationSnapshot`.
 
-**Known Phase 1 limitation:** producing an immutable `PublicationSnapshot`
-from authored content (`linuxlab.publication.snapshots.publish_learning_path`)
-and building a signed `.llpkg` package from it
-(`linuxlab.publication.package.build_package`) are implemented as internal
-service functions with **no shipped operator CLI, admin action, or API
-endpoint** as of Phase 1. The only code path that currently exercises them
-is the Task 15 release-gate test harness (`scripts/release_gate/`), which
-exists to validate the release gate, not as an operator tool. Publishing
-content and distributing packages to Nodes during Phase 1 therefore
-requires engineering support; this gap is tracked as a concern for
-Phase 1.5.
+## Package publication and build
+
+Turning authored content into a signed `.llpkg` is two explicit operator
+steps (Central profile only):
+
+```
+DJANGO_SETTINGS_MODULE=linuxlab.settings.central .venv/bin/python manage.py manage_central_package publish --learning-path <learning_path_uuid>
+DJANGO_SETTINGS_MODULE=linuxlab.settings.central .venv/bin/python manage.py manage_central_package build --learning-path <learning_path_uuid> --version <n> --output /path/to/lesson.llpkg
+```
+
+`publish` creates a new immutable `PublicationSnapshot` of the
+`LearningPathPage` whose stable `public_id` is `<learning_path_uuid>` and
+prints its `Version`. `build` signs exactly that published version with
+the package-signing private key at the fixed path described in
+[configuration.md](configuration.md) and writes the archive to `--output`.
+`build` never overwrites: the output directory must already exist and the
+output file must not. Both commands refuse to run on a Node profile.
+
+Transfer the `.llpkg` to the Node by any file channel (USB, `scp`); the
+Node verifies the signature against its own trust anchor before importing
+it — see [node.md](node.md).
+
+**Known Phase 1 limitation:** there is no admin screen for the two inputs
+these commands depend on. A `LearningPathPage`'s `public_id` is not shown
+in the Wagtail editor, and assessment Questions and ActivityDefinitions
+have no admin UI at all — they are created and published only through the
+service functions in `linuxlab.assessment.services` and
+`linuxlab.activities.services` (for example from `manage.py shell`). Read
+a path's `public_id` read-only with:
+
+```
+DJANGO_SETTINGS_MODULE=linuxlab.settings.central .venv/bin/python manage.py shell -c \
+  "from linuxlab.content.models import LearningPathPage; \
+   print(list(LearningPathPage.objects.values_list('title', 'public_id')))"
+```
 
 ## Node registration lifecycle
 
@@ -45,17 +69,17 @@ through a management command (Central profile only):
 
 ```
 DJANGO_SETTINGS_MODULE=linuxlab.settings.central .venv/bin/python manage.py manage_sync_node issue --name "Lab A"
-DJANGO_SETTINGS_MODULE=linuxlab.settings.central .venv/bin/python manage.py manage_sync_node rotate <node_uuid> --grace-hours 24
+DJANGO_SETTINGS_MODULE=linuxlab.settings.central .venv/bin/python manage.py manage_sync_node rotate <node_uuid>
 DJANGO_SETTINGS_MODULE=linuxlab.settings.central .venv/bin/python manage.py manage_sync_node revoke <node_uuid>
 ```
 
 `issue` and `rotate` print the Node UUID and the plaintext bearer secret
 **exactly once** — capture it immediately and transfer it to the Node's
-`central.env` out of band. Central stores only a password hash of the
-secret and cannot display it again. `rotate` keeps the previous secret
-valid for the given grace period so an in-flight Node does not lose sync
-mid-rotation; `revoke` disables both the current and previous secret
-immediately.
+`node.env` out of band. Central stores only a password hash of the
+secret and cannot display it again. `rotate` has no grace window: the
+previous secret stops authenticating the moment the command succeeds, so
+update the Node's `LINUXLAB_SYNC_SECRET` right away. `revoke` disables the
+Node's registration immediately.
 
 See [sync-operations.md](sync-operations.md) for the full sync lifecycle,
 including how a revoked/rotated credential shows up operationally on the

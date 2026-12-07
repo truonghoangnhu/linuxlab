@@ -68,6 +68,9 @@ Restart required after any database connection setting change.
 | `LINUXLAB_SYNC_LEASE_SECONDS` | `300` | OPTIONAL. NODE-ONLY in effect. |
 | `LINUXLAB_SYNC_BACKOFF_BASE_SECONDS` | `5` | OPTIONAL. NODE-ONLY in effect. Governs ordinary transient-failure retry timing (exponential backoff with jitter) in the sync worker. |
 | `LINUXLAB_SYNC_BACKOFF_CAP_SECONDS` | `3600` | OPTIONAL. NODE-ONLY in effect. Upper bound for the same backoff calculation; must be strictly greater than the base value. |
+| `LINUXLAB_SYNC_RETRY_MAX_ATTEMPTS` | `10` | OPTIONAL. NODE-ONLY in effect. Failed delivery attempts allowed per event before it becomes `dead_letter` and needs an explicit requeue (see [sync-operations.md](sync-operations.md)). |
+| `LINUXLAB_SYNC_RETRY_MAX_AGE` | `86400` | OPTIONAL. NODE-ONLY in effect. Seconds after an event's first failed attempt beyond which it is no longer retried automatically. |
+| `LINUXLAB_REQUIRE_CENTRAL_PROBE_FOR_RELEASE` | `false` | OPTIONAL. NODE-ONLY in effect. When `true`, `diagnose_deployment --mode release` on the Node also requires the read-only Central probe to succeed. |
 
 A sync-enabled Node with missing or malformed sync configuration fails
 loudly (the `sync_events` management command refuses to start) rather than
@@ -90,10 +93,26 @@ actually connect to (the Node Caddy listener, e.g. `:8080`), not the
 loopback Gunicorn address, and its host must appear in
 `DJANGO_ALLOWED_HOSTS`.
 
-## Package signing key
+## Package signing key and Node trust anchor
 
 Central's `.llpkg` package-signing private key is not a Django setting. It
-is supplied out of band, outside the repository and outside the database
-(reference location: `/etc/linuxlab/keys/package-signing.key`, mode
-`0600`). It is never referenced by `central.env` and never appears in
-release evidence or logs.
+is supplied out of band, outside the repository and outside the database,
+at the fixed path `/etc/linuxlab/keys/package-signing.key` (mode `0600`,
+readable by the account that runs `manage_central_package build`). It must
+be an unencrypted Ed25519 private key in PEM PKCS#8 form, a regular file,
+not a symlink. It is never referenced by `central.env`, never appears in
+release evidence or logs, and is never copied to a Node.
+
+Each Node holds only the matching **public** key, as its single trust
+anchor, at the fixed path `/etc/linuxlab/keys/package-signing-public.key`
+(PEM, a regular file, not a symlink). `manage_node_package verify` and
+`import` refuse any package not signed by the corresponding private key.
+
+LinuxLab ships no key-generation command. One way to create the pair on
+Central with OpenSSL, then copy only the public file to each Node:
+
+```
+sudo install -d -m 0750 -o linuxlab -g linuxlab /etc/linuxlab/keys
+sudo -u linuxlab sh -c 'umask 077 && openssl genpkey -algorithm ed25519 -out /etc/linuxlab/keys/package-signing.key'
+sudo -u linuxlab openssl pkey -in /etc/linuxlab/keys/package-signing.key -pubout -out /etc/linuxlab/keys/package-signing-public.key
+```

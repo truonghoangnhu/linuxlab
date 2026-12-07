@@ -18,21 +18,26 @@ A sync-enabled Node with missing or malformed sync configuration reports
 
 ## Package activation and runtime
 
-Node verifies, stages, activates, and rolls back `.llpkg` packages through
-internal service functions
-(`linuxlab.sync.services.import_package` / `activate_package` /
-`rollback_package` / `get_active_package`). A verified package is staged
-first; activation is atomic and archives whatever package was previously
-active in the same scope; rollback returns to the previously-active
-package without re-verifying it.
+Node verifies, stages, activates, and rolls back `.llpkg` packages with
+one operator command (Node profile only):
 
-**Known Phase 1 limitation:** as with Central's package build/sign step
-(see [central.md](central.md)), there is currently **no shipped operator
-CLI, admin action, or API endpoint** to import or activate a package on a
-production Node. Only the Task 15 release-gate test harness exercises this
-path today, to validate the release gate itself. Getting a package onto a
-production Node during Phase 1 requires engineering support; this gap is
-tracked as a concern for Phase 1.5.
+```
+DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py manage_node_package verify --file /path/to/lesson.llpkg
+DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py manage_node_package import --file /path/to/lesson.llpkg
+DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py manage_node_package status
+DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py manage_node_package activate --package-type learning_path --source-public-id <source_uuid> --package-version <n>
+DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py manage_node_package rollback --package-type learning_path --source-public-id <source_uuid>
+```
+
+`verify` checks the archive against the Node's trust anchor (the Central
+package-signing **public** key at the fixed path described in
+[configuration.md](configuration.md)) and changes nothing. `import`
+performs the same verification and stages the package (`State: staged`);
+it never activates. `activate` is atomic and archives whatever package was
+previously active in the same scope; `rollback` returns to that
+previously-active package without re-verifying it. `status` lists every
+installed package and its state. `<source_uuid>` and `<n>` are the
+`Source` and `Version` lines that `verify`/`import` print.
 
 Once a package is active, learners reach it through the normal learner
 routes (`/learn/<source>/`, `/learn/<source>/activity/<id>/<version>/`,
