@@ -113,9 +113,9 @@ phải hỏi lại giáo viên “máy nào”.
 
 Nếu Central đã nhận báo cáo của Node về mã đó nhưng bước xử lý gặp lỗi tạm thời,
 dòng “CHƯA NHẬN” được thay bằng `Central ĐÃ NHẬN báo cáo của Node về mã này nhưng
-CHƯA XỬ LÝ XONG (nhận lúc …; trạng thái xử lý: failed)`. Node không cần gửi lại:
-Central tự xử lý lại báo cáo đó ở lần tra cứu hoặc lần nhận dữ liệu tiếp theo,
-và kết quả chỉ xuất hiện một lần (Issue #6).
+CHƯA XỬ LÝ XONG`. Dòng này cho biết Node nguồn, giờ nhận và trạng thái xử lý.
+Central sẽ thử lại từ Inbox ở các lượt tra cứu hoặc nhận dữ liệu sau.
+Báo cáo được cập nhật đúng một lần dù Node đã nhận ACK và không gửi lại (Issue #6).
 
 ### Bước 2 — tại Node đó (bằng chứng nằm ở đây)
 

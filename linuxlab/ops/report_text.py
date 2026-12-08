@@ -76,6 +76,14 @@ def render(picture) -> list[str]:
         lines += _render_nothing_held(picture)
     else:
         lines += _render_node_reports(picture)  # the answer to "what about this code?" comes first
+        for receipt in picture.pending_reports:
+            node_id = receipt["source_node_id"]
+            node_label = picture.node_name(node_id) or str(node_id)
+            lines.append(
+                "Central ĐÃ NHẬN báo cáo của Node về mã này nhưng CHƯA XỬ LÝ XONG "
+                f"(Node {node_label}, nhận lúc {when(receipt['received_at'])}, "
+                f"trạng thái xử lý {receipt['processing_state']})."
+            )
         lines += _render_local_operations(picture)
         lines += _render_attempts(picture)
         lines += _render_events(picture)
@@ -148,26 +156,14 @@ def _render_nothing_held(picture) -> list[str]:
         node_id = node["node_id"]
         lines.append(f"  Node nguồn (theo mã): {node['display_name']} — {node_id} (đăng ký: {node['state']})")
         last = origin.last_received.get(node_id)
-        unprocessed = origin.unprocessed.get(node_id)
-        if unprocessed:
-            first = unprocessed[0]
-            lines += [
-                (
-                    "  Central ĐÃ NHẬN báo cáo của Node về mã này nhưng CHƯA XỬ LÝ XONG "
-                    f"(nhận lúc {when(first['received_at'])}; trạng thái xử lý: {first['processing_state']})."
-                ),
-                "  Central sẽ xử lý lại ở lần tra cứu hoặc lần nhận dữ liệu tiếp theo; Node không cần gửi lại.",
-                "  Nếu vẫn thấy dòng này sau vài lần tra, báo đầu mối vận hành Central.",
-            ]
-        elif last is None:
+        if last is None:
             lines.append("  Central CHƯA NHẬN dữ liệu nào từ Node này (chưa từng nhận gì).")
         else:
             lines.append(
                 f"  Central CHƯA NHẬN dữ liệu về mã này từ Node. Lần gần nhất Central nhận dữ liệu "
                 f"từ Node này: {when(last)}."
             )
-        if not unprocessed:
-            lines.append("  Central chưa thể xác nhận việc đã xảy ra hay lý do chưa có dữ liệu.")
+        lines.append("  Central chưa thể xác nhận việc đã xảy ra hay lý do chưa có dữ liệu.")
         lines.append(f"  Tra tại chỗ: trên Node đó chạy `manage.py ops_lookup {reference}`.")
         known = origin.known_intake.get(node_id)
         if known is not None:

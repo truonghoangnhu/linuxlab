@@ -2,7 +2,8 @@
 
 process_inbox_event() runs a caller-supplied SyncEventProcessor against
 one already-accepted InboxMessage and records ONLY processing metadata
-(processing_state, processed_at, processing_error) -- it never mutates
+(processing_state, last_processing_attempt_at, processed_at,
+processing_error) -- it never mutates
 Attempt, Result, or Progress, and has no effect whatsoever on Node
 ACK/delivery semantics (those already completed, durably, at ingest
 time in linuxlab.sync.ingestion). Task 14 defines no processor that
@@ -11,6 +12,8 @@ writes Central learning aggregates; that is out of this task's scope.
 
 from typing import Protocol
 
+from django.db import transaction
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from .models import (
@@ -34,15 +37,14 @@ class SyncEventProcessor(Protocol):
 
 def process_inbox_event(inbox_message, processor, now=None):
     """Run `processor` against `inbox_message`, then write exactly the
-    processing-metadata outcome -- RECEIVED -> PROCESSED on success,
-    RECEIVED -> FAILED on any exception. Returns the resulting
-    processing_state. A FAILED message given to it again (see
-    process_received_events' `retry_failed`) moves the same way. The
-    Inbox event envelope itself is never touched here (only
-    linuxlab.sync.ingestion's insert can set those fields)."""
+    processing-metadata outcome -- PROCESSED on success, FAILED on any
+    exception. Returns the resulting
+    processing_state. The Inbox event envelope itself is never touched
+    here (only linuxlab.sync.ingestion's insert can set those fields)."""
     now = now or timezone.now()
     try:
-        processor.process(inbox_message)
+        with transaction.atomic():
+            processor.process(inbox_message)
     except Exception as exc:  # noqa: BLE001 -- this boundary must isolate
         # any caller-supplied processor's failure so it can never crash
         # or roll back the durable ingestion/ACK path that already
@@ -50,6 +52,7 @@ def process_inbox_event(inbox_message, processor, now=None):
         _write_immutable_row_fields(
             inbox_message,
             processing_state=INBOX_FAILED,
+            last_processing_attempt_at=now,
             processing_error=str(exc),
         )
         return INBOX_FAILED
@@ -57,6 +60,7 @@ def process_inbox_event(inbox_message, processor, now=None):
     _write_immutable_row_fields(
         inbox_message,
         processing_state=INBOX_PROCESSED,
+        last_processing_attempt_at=now,
         processed_at=now,
         processing_error="",
     )
@@ -64,34 +68,26 @@ def process_inbox_event(inbox_message, processor, now=None):
 
 
 def process_received_events(event_type, processor, *, limit=500, retry_failed=False):
-    """Run `processor` over the accepted-but-unprocessed (RECEIVED) Inbox
-    messages of exactly one `event_type`, oldest first, through
-    process_inbox_event() above. Returns how many were attempted.
+    """Process a bounded batch of accepted events of one type on Central.
 
-    This is the public way for the module that owns an event type to
-    consume its own accepted events on Central (ADR-016 section 6) without
-    reading InboxMessage itself. Calling it again is harmless: a message
-    leaves RECEIVED the first time it is processed, whatever the outcome.
-
-    `retry_failed=True` also runs the processor again over that type's
-    FAILED messages -- those that failed on an EARLIER call, before the
-    RECEIVED ones, so a message is never tried twice in one call -- with a
-    limit of their own so that a backlog of failures never starves new
-    events. Only an owner
-    whose processor is idempotent per event may ask for it: the Node was
-    already ACKed and will not resend, so a processing failure caused by a
-    transient error is otherwise never recovered (GitHub Issue #6).
+    An idempotent processor can opt in to retrying failures. Order that
+    batch by receipt or last attempt so a persistent failure cannot keep
+    other rows waiting. Return the number attempted by this caller.
     """
-    attempted = _process_in_state(event_type, processor, INBOX_FAILED, limit) if retry_failed else 0
-    return attempted + _process_in_state(event_type, processor, INBOX_RECEIVED, limit)
-
-
-def _process_in_state(event_type, processor, processing_state, limit):
-    messages = list(
-        InboxMessage.objects.filter(event_type=event_type, processing_state=processing_state)
-        .select_related("source_node")
-        .order_by("id")[:limit]
-    )
-    for message in messages:
-        process_inbox_event(message, processor)
-    return len(messages)
+    states = (INBOX_RECEIVED, INBOX_FAILED) if retry_failed else (INBOX_RECEIVED,)
+    messages = InboxMessage.objects.filter(event_type=event_type, processing_state__in=states)
+    order = (Coalesce("last_processing_attempt_at", "received_at"), "id") if retry_failed else ("id",)
+    message_ids = list(messages.order_by(*order).values_list("pk", flat=True)[:limit])
+    attempted = 0
+    for message_id in message_ids:
+        with transaction.atomic():
+            message = (
+                messages.select_related("source_node")
+                .select_for_update(skip_locked=True, of=("self",))
+                .filter(pk=message_id)
+                .first()
+            )
+            if message is not None:
+                process_inbox_event(message, processor)
+                attempted += 1
+    return attempted

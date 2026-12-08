@@ -208,21 +208,17 @@ class _IncidentProcessor:
 
 
 def materialize_received() -> int:
-    """Central: turn every not-yet-processed (or failed) ops Inbox message into its
+    """Central: turn every not-yet-processed ops Inbox message into its
     row -- an Incident per `ops.incident.recorded`, the latest
     NodeOperationReport per `ops.operation.reported`. Safe to call any
-    number of times."""
+    number of times. Operation reports are retried from the durable Inbox."""
     if not getattr(settings, "LINUXLAB_CAN_RECEIVE_SYNC_EVENTS", False):
         return 0
     from . import reports
 
-    # Both processors are idempotent per event (one Incident per incident
-    # id; the highest report revision wins), so a message whose processing
-    # failed -- the Node already has its ACK and will not resend -- is
-    # simply tried again on the next call (GitHub Issue #6).
-    return process_received_events(
-        EVENT_TYPE, _IncidentProcessor(), retry_failed=True
-    ) + process_received_events(reports.EVENT_TYPE, reports.ReportProcessor(), retry_failed=True)
+    return process_received_events(EVENT_TYPE, _IncidentProcessor()) + process_received_events(
+        reports.EVENT_TYPE, reports.ReportProcessor(), retry_failed=True
+    )
 
 
 materialize_received_incidents = materialize_received

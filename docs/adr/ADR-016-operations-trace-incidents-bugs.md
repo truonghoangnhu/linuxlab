@@ -91,6 +91,7 @@ Bug records are kept on Central only. The repository is public. The output of `o
 A Node keeps serving and keeps tracing with no Internet. Two registered sync contracts carry the minimum to Central through the **existing Outbox/Inbox** and the existing Node credential:
 
 - `ops.operation.reported` v1 — one report per operation whose code a person may have seen (an operation that saved something, or that ended in an incident). A fixed allow-list: code, time, pseudonymous actor, object, last step and outcome, the business event's id and delivery state as the Node sees it, the incident code, the Node's intake contact. The Node keeps one `OperationDigest` per such operation, created in the same transaction as the operation's first `required` record; the sync worker turns digests into reports before each flush and re-reports only when the delivery state changed. Central keeps the latest report per operation (`NodeOperationReport`), by revision.
+- Central retries an operation report from its Inbox when it next processes reports, including when someone looks up the operation. While processing is incomplete, a lookup by operation code shows the Central receipt. The Node can keep its original acknowledgement.
 - `ops.incident.recorded` v1 — one event per incident that may indicate a defect; Central materializes one `Incident` with the original id, code and occurrence time.
 
 Operation records themselves are not synced. Read-only operations are not reported.

@@ -280,6 +280,31 @@ def find_node_reports(filters: Filters):
     return queryset.order_by("occurred_at", "id")[: filters.limit]
 
 
+def _pending_node_reports(filters: Filters):
+    code = filters.code
+    if (
+        not getattr(settings, "LINUXLAB_CAN_RECEIVE_SYNC_EVENTS", False)
+        or code is None
+        or code.kind not in ("operation", "incident")
+        or code.origin in (trace.CENTRAL_ORIGIN, trace.UNIDENTIFIED_NODE_ORIGIN)
+    ):
+        return []
+    from . import reports, sync_bridge
+
+    source_range = _prefix_range(code.node_prefix) if code.node_prefix else None
+    if filters.node_id is not None:
+        if source_range is not None and not source_range[0] <= filters.node_id <= source_range[1]:
+            return []
+        source_range = (filters.node_id, filters.node_id)
+    event_type = reports.EVENT_TYPE if code.kind == "operation" else sync_bridge.EVENT_TYPE
+    return unprocessed_inbox_events(
+        event_type,
+        aggregate_id_range=_prefix_range(code.digits),
+        source_node_range=source_range,
+        limit=filters.limit,
+    )
+
+
 # Where a result stands, in the four words an operator needs.
 NODE_SAVED = "node_saved"  # saved on the Node; no sync event exists for it
 WAITING_TO_SEND = "waiting_to_send"
@@ -319,14 +344,6 @@ class Origin:
     nodes: list = field(default_factory=list)  # registered Nodes matching the code's origin
     last_received: dict = field(default_factory=dict)  # node_id -> when Central last heard from it
     known_intake: dict = field(default_factory=dict)  # node_id -> (contact, as of)
-    # node_id -> Inbox events about this code that Central accepted but has
-    # not processed successfully yet (received / failed), oldest first
-    unprocessed: dict = field(default_factory=dict)
-
-
-# Which of the Node's own reports carries a code of each kind, and so where
-# Central may already hold it unprocessed.
-_REPORT_EVENT_TYPE = {"operation": "ops.operation.reported", "incident": "ops.incident.recorded"}
 
 
 def describe_origin(code: Code) -> Origin:
@@ -338,11 +355,6 @@ def describe_origin(code: Code) -> Origin:
     for node in origin.nodes:
         node_id = node["node_id"]
         origin.last_received[node_id] = last_received_from_node(node_id)
-        event_type = _REPORT_EVENT_TYPE.get(code.kind)
-        if event_type is not None:
-            origin.unprocessed[node_id] = unprocessed_inbox_events(
-                event_type, aggregate_id_range=_prefix_range(code.digits.lower()), source_node_id=node_id
-            )
         latest = (
             NodeOperationReport.objects.filter(node_id=node_id).exclude(intake_owner="").order_by("-reported_at").first()
         )
@@ -386,10 +398,13 @@ class Picture:
     attempts: list = field(default_factory=list)
     reports: list = field(default_factory=list)  # NodeOperationReport rows (Central)
     origin: Origin | None = None  # set when a code was looked up and nothing is held here
+    pending_reports: list = field(default_factory=list)  # accepted Inbox receipt metadata (Central)
 
     @property
     def empty(self) -> bool:
-        return not (self.operations or self.incidents or self.events or self.attempts or self.reports)
+        return not (
+            self.operations or self.incidents or self.events or self.attempts or self.reports or self.pending_reports
+        )
 
     def event_status(self, event_id):
         return next((status for status in self.events if status.event_id == event_id), None)
@@ -419,6 +434,8 @@ def build_picture(filters: Filters) -> Picture:
 
     materialize_received_incidents()
 
+    # Read receipts before projections so concurrent materialization cannot hide both.
+    pending_reports = _pending_node_reports(filters)
     operations = list(find_operations(filters))
     incidents = list(find_incidents(filters))
     reports = list(find_node_reports(filters))
@@ -493,7 +510,7 @@ def build_picture(filters: Filters) -> Picture:
             incidents.append(incident)
             if incident.bug_id and incident.bug not in bugs:
                 bugs.append(incident.bug)
-    picture = Picture(filters, operations, incidents, bugs, events, attempts, reports)
+    picture = Picture(filters, operations, incidents, bugs, events, attempts, reports, pending_reports=pending_reports)
     if picture.empty and filters.code is not None:
         picture.origin = describe_origin(filters.code)
     return picture

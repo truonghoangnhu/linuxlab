@@ -7,7 +7,7 @@ each function simply reports what this instance holds. Identifiers,
 states, counters and timestamps only -- never an event payload.
 """
 
-from .models import InboxMessage, OutboxMessage
+from .models import INBOX_FAILED, INBOX_RECEIVED, InboxMessage, OutboxMessage
 
 
 def _outbox(row):
@@ -53,6 +53,22 @@ def describe_inbox_event(event_id):
     from which Node, when), or None."""
     row = InboxMessage.objects.select_related("source_node").filter(event_id=event_id).first()
     return _inbox(row) if row is not None else None
+
+
+def unprocessed_inbox_events(
+    event_type, *, aggregate_id_range, source_node_id=None, source_node_range=None, limit=200
+):
+    """Receipt metadata for matching accepted events that still need processing."""
+    rows = InboxMessage.objects.filter(
+        event_type=event_type,
+        aggregate_public_id__range=aggregate_id_range,
+        processing_state__in=(INBOX_RECEIVED, INBOX_FAILED),
+    )
+    if source_node_id is not None:
+        source_node_range = (source_node_id, source_node_id)
+    if source_node_range is not None:
+        rows = rows.filter(source_node__node_id__range=source_node_range)
+    return [_inbox(row) for row in rows.select_related("source_node").order_by("-received_at", "-id")[:limit]]
 
 
 def events_for_aggregate(aggregate_public_id):
@@ -124,25 +140,3 @@ def dead_letter_event_ids(event_types, *, failure_categories):
             last_failure_category__in=list(failure_categories),
         ).values_list("event_id", flat=True)
     )
-
-
-def unprocessed_inbox_events(event_type, *, aggregate_id_range, source_node_id):
-    """Inbox events of one type from one Node, about an aggregate whose
-    public id falls in `aggregate_id_range` (low, high), that Central
-    accepted but has not processed successfully yet (RECEIVED or FAILED),
-    oldest first. Lets the module that owns the event type say "received,
-    not processed yet" instead of "not received" (GitHub Issue #6). Same
-    fields as describe_inbox_event(); never the payload or the error."""
-    low, high = aggregate_id_range
-    rows = (
-        InboxMessage.objects.select_related("source_node")
-        .filter(
-            event_type=event_type,
-            source_node__node_id=source_node_id,
-            aggregate_public_id__gte=low,
-            aggregate_public_id__lte=high,
-        )
-        .exclude(processing_state="processed")
-        .order_by("received_at", "id")
-    )
-    return [_inbox(row) for row in rows]
