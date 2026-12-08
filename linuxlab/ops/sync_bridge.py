@@ -57,8 +57,12 @@ _FIELDS = (
     "occurred_at",
 )
 _FIELD_SET = frozenset(_FIELDS)
+# `intake_owner` was added after the first version of this contract; a Node
+# still running that version sends the payload without it, and is accepted.
+_OPTIONAL_FIELDS = frozenset({"intake_owner"})
 _CODE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}\Z")
-_INCIDENT_CODE = re.compile(r"^INC-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}\Z")
+# With the issuing Node in it (current) or without (first version).
+_INCIDENT_CODE = re.compile(r"^INC-(?:(?:[0-9A-F]{8}|C|L)-)?[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}\Z")
 _HEX32 = re.compile(r"^[0-9a-f]{32}\Z")
 _LIMITS = {
     "component": 64,
@@ -87,20 +91,21 @@ def incident_payload(incident) -> dict:
         "object_id": incident.object_id,
         "related_event_id": str(incident.related_event_id or ""),
         "occurred_at": incident.occurred_at.isoformat(),
+        "intake_owner": incident.intake_owner,
     }
 
 
 def _serialize(domain_event):
-    payload = {name: domain_event.payload[name] for name in _FIELDS}
+    payload = {name: domain_event.payload[name] for name in (*_FIELDS, "intake_owner")}
     return "incident", uuid.UUID(payload["incident_id"]), payload
 
 
 def _validate(payload):
     if not isinstance(payload, dict):
         raise ValueError("ops.incident.recorded payload must be an object")  # noqa: TRY004
-    if set(payload) != _FIELD_SET:
+    if not (_FIELD_SET <= set(payload) <= _FIELD_SET | _OPTIONAL_FIELDS):
         raise ValueError("ops.incident.recorded payload fields mismatch")
-    for name in _FIELDS:
+    for name in payload:
         if not isinstance(payload[name], str):
             raise ValueError(f"ops.incident.recorded {name} must be a string")  # noqa: TRY004
     for name in ("incident_id", "operation_id"):
@@ -115,8 +120,8 @@ def _validate(payload):
         raise ValueError("ops.incident.recorded fingerprint is malformed")
     if payload["severity"] not in _SEVERITIES:
         raise ValueError("ops.incident.recorded severity is unknown")
-    for name, limit in _LIMITS.items():
-        if len(payload[name]) > limit:
+    for name, limit in {**_LIMITS, "intake_owner": 100}.items():
+        if len(payload.get(name, "")) > limit:
             raise ValueError(f"ops.incident.recorded {name} is too long")
     occurred_at = datetime.fromisoformat(payload["occurred_at"])
     if occurred_at.tzinfo is None:
@@ -192,7 +197,9 @@ class _IncidentProcessor:
                 "occurred_at": datetime.fromisoformat(payload["occurred_at"]),
                 "received_from_node": True,
                 "status": Incident.Status.OPERATIONAL if entry.operational else Incident.Status.NEW,
-                "intake_owner": trace.default_intake_owner(),
+                # The contact configured on the Node where it happened; empty
+                # if that Node has none (or runs the first contract version).
+                "intake_owner": payload.get("intake_owner", ""),
                 "cause": trace.UNDER_INVESTIGATION,
             },
         )
@@ -200,9 +207,18 @@ class _IncidentProcessor:
             bugs.attach_to_known_bug(incident)
 
 
-def materialize_received_incidents() -> int:
-    """Central: turn every not-yet-processed `ops.incident.recorded` Inbox
-    message into its Incident. Safe to call any number of times."""
+def materialize_received() -> int:
+    """Central: turn every not-yet-processed ops Inbox message into its
+    row -- an Incident per `ops.incident.recorded`, the latest
+    NodeOperationReport per `ops.operation.reported`. Safe to call any
+    number of times."""
     if not getattr(settings, "LINUXLAB_CAN_RECEIVE_SYNC_EVENTS", False):
         return 0
-    return process_received_events(EVENT_TYPE, _IncidentProcessor())
+    from . import reports
+
+    return process_received_events(EVENT_TYPE, _IncidentProcessor()) + process_received_events(
+        reports.EVENT_TYPE, reports.ReportProcessor()
+    )
+
+
+materialize_received_incidents = materialize_received

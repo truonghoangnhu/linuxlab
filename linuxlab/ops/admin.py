@@ -1,6 +1,10 @@
 """Operations lookup in the existing Django admin (/django-admin/).
 
-Search and filter by code, object, Node, time and status. Everything here
+"Tra cứu theo mã" (/django-admin/ops/operationrecord/lookup/) takes the
+code a teacher read off the screen and shows exactly what
+`manage.py ops_lookup <code>` prints -- including, on Central, which Node
+a code came from when nothing has arrived yet. The model lists below
+search and filter by code, object, Node, time and status. Everything here
 is read-only except incident triage: bug-register changes go through
 `manage.py ops_bug`, the one path that writes their history. Access is by
 Django permission -- `ops.view_*` to look, `ops.export_operationrecord` to
@@ -14,9 +18,11 @@ import csv
 from django.contrib import admin
 from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse
+from django.template.response import TemplateResponse
+from django.urls import path
 
-from . import bugs, lookup, trace
-from .models import BugHistoryEntry, BugRecord, Incident, OperationRecord
+from . import bugs, lookup, report_text, trace
+from .models import BugHistoryEntry, BugRecord, Incident, NodeOperationReport, OperationRecord
 
 
 class _ReadOnlyAdmin(admin.ModelAdmin):
@@ -57,9 +63,35 @@ class OperationRecordAdmin(_ReadOnlyAdmin):
     )  # fmt: skip
     actions = ("export_selected",)
 
+    change_list_template = "admin/ops/operationrecord/change_list.html"
+
     @admin.display(description="Operation")
     def operation_code(self, obj):
-        return trace.operation_code(obj.operation_id)
+        return trace.operation_code(obj.operation_id, origin=trace.code_origin_of(obj))
+
+    def get_urls(self):
+        lookup_url = path(
+            "lookup/", self.admin_site.admin_view(self.lookup_view), name="ops_operationrecord_lookup"
+        )
+        return [lookup_url, *super().get_urls()]
+
+    def lookup_view(self, request):
+        """One box, one code. lookup.authorized_picture() checks the view
+        permission and traces the lookup -- a refused one included."""
+        query = (request.GET.get("q") or "").strip()
+        context = {**self.admin_site.each_context(request), "title": "Tra cứu theo mã", "query": query}
+        if query:
+            trace.annotate(action=OperationRecord.Action.SEARCH, object_type="trace", scope={"q": query})
+            try:
+                filters = lookup.filters_for_reference(query)
+            except lookup.LookupProblem as problem:
+                context["problem"] = str(problem)
+            else:
+                picture = lookup.authorized_picture(request.user, filters)  # PermissionDenied -> 403
+                context["lines"] = report_text.render(picture)
+        elif not request.user.has_perm(lookup.VIEW_PERMISSION):
+            raise PermissionDenied
+        return TemplateResponse(request, "admin/ops/lookup.html", context)
 
     @admin.action(description="Export selected operation records (CSV)", permissions=["export"])
     def export_selected(self, request, queryset):
@@ -81,7 +113,7 @@ class OperationRecordAdmin(_ReadOnlyAdmin):
 class IncidentAdmin(_ReadOnlyAdmin):
     date_hierarchy = "occurred_at"
     list_display = (
-        "occurred_at", "code", "error_code", "severity", "status", "intake_owner",
+        "occurred_at", "code", "error_code", "severity", "status", "assigned_to", "intake_owner",
         "bug", "component", "origin_node_id", "software_version",
     )  # fmt: skip
     list_filter = ("status", "severity", "component", "origin_profile", "error_code", "received_from_node")
@@ -137,3 +169,16 @@ class BugRecordAdmin(_ReadOnlyAdmin):
     list_filter = ("status", "owner")
     search_fields = ("=code", "=bug_id", "title", "owner", "=github_issue")
     inlines = (_HistoryInline,)
+
+
+@admin.register(NodeOperationReport)
+class NodeOperationReportAdmin(_ReadOnlyAdmin):
+    """Central: the latest report each Node sent about its own operations."""
+
+    date_hierarchy = "occurred_at"
+    list_display = (
+        "occurred_at", "code", "node_id", "last_step", "outcome", "delivery_state",
+        "delivery_attempts", "incident_code", "intake_owner", "reported_at",
+    )  # fmt: skip
+    list_filter = ("delivery_state", "outcome", "component")
+    search_fields = ("=code", "=operation_id", "=node_id", "=object_id", "=related_event_id", "=incident_code")

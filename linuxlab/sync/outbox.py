@@ -403,7 +403,23 @@ def record_delivery_failure(
         return OutboxMessage.objects.get(pk=current.pk)
 
 
-def claim_outbox_batch(*, max_events, max_bytes, lease_seconds, now=None):
+def _event_type_filter(event_type_prefix, exclude_event_type_prefix):
+    """ADR-016: an optional restriction of one claim to a family of event
+    types, so the worker can flush the operations module's status reports
+    (`ops.`) in a pass of their own and keep its summary of BUSINESS
+    events exactly what it was. Both None (the default) means no
+    restriction -- the behaviour every existing caller has."""
+    condition = Q()
+    if event_type_prefix is not None:
+        condition &= Q(event_type__startswith=event_type_prefix)
+    if exclude_event_type_prefix is not None:
+        condition &= ~Q(event_type__startswith=exclude_event_type_prefix)
+    return condition
+
+
+def claim_outbox_batch(
+    *, max_events, max_bytes, lease_seconds, now=None, event_type_prefix=None, exclude_event_type_prefix=None
+):
     """Claim a bounded batch of due, BUDGET-ELIGIBLE OutboxMessage rows:
     due PENDING rows, plus IN_FLIGHT rows whose lease has expired (a
     prior worker crashed or was killed mid-delivery). A candidate whose
@@ -447,6 +463,7 @@ def claim_outbox_batch(*, max_events, max_bytes, lease_seconds, now=None):
                 Q(state=OUTBOX_PENDING, next_attempt_at__lte=now)
                 | Q(state=OUTBOX_IN_FLIGHT, lease_until__lte=now)
             )
+            .filter(_event_type_filter(event_type_prefix, exclude_event_type_prefix))
             .order_by("next_attempt_at", "created_at", "pk")[:max_events]
         )
 
@@ -829,7 +846,9 @@ def _send_claimed_rows(transport, rows, now=None, policy=None):
     )
 
 
-def flush_outbox(transport, *, max_events, max_bytes, lease_seconds, now=None):
+def flush_outbox(
+    transport, *, max_events, max_bytes, lease_seconds, now=None, event_type_prefix=None, exclude_event_type_prefix=None
+):
     """Claim a bounded, budget-eligible batch, send it through
     `transport` OUTSIDE any open DB transaction, then update delivery
     metadata only for confirmed events (T14-D08, T14-D16, T14-D17,
@@ -848,10 +867,19 @@ def flush_outbox(transport, *, max_events, max_bytes, lease_seconds, now=None):
     The typed SyncConfigurationError carries only the setting name and a
     fixed code -- never a setting's value. The retry policy used for the
     whole cycle is the one that preflight resolved.
+
+    `event_type_prefix` / `exclude_event_type_prefix` (ADR-016) restrict
+    this one flush to, or away from, a family of event types; see
+    _event_type_filter(). Everything else is identical.
     """
     configuration = load_sync_configuration(purpose="worker")
     claimed = claim_outbox_batch(
-        max_events=max_events, max_bytes=max_bytes, lease_seconds=lease_seconds, now=now
+        max_events=max_events,
+        max_bytes=max_bytes,
+        lease_seconds=lease_seconds,
+        now=now,
+        event_type_prefix=event_type_prefix,
+        exclude_event_type_prefix=exclude_event_type_prefix,
     )
     return _send_claimed_rows(transport, list(claimed), now=now, policy=configuration.retry_policy)
 

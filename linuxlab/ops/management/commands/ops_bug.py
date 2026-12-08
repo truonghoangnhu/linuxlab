@@ -1,20 +1,28 @@
 """Incident triage and the bug register, at the command line (ADR-016 s.5).
 
-    manage.py ops_bug triage INC-… [--status …] [--intake NAME] [--cause TEXT]
-    manage.py ops_bug open INC-… --title TEXT --owner LOGIN [--feature TEXT] [--issue N]
+Incidents -- any instance, no GitHub needed:
+    manage.py ops_bug triage INC-… [--status …] [--assign NAME] [--intake NAME] [--cause TEXT]
+
+Bug register -- Central only:
+    manage.py ops_bug open INC-… --title TEXT --owner NAME [--feature TEXT] [--issue N]
+                                                    a DRAFT; with --issue, confirmed at once
+    manage.py ops_bug confirm BUG-… --issue N       draft -> confirmed (owner + verified main Issue)
+    manage.py ops_bug withdraw BUG-… --reason TEXT  a draft that is not a defect after all
     manage.py ops_bug show BUG-…|#N
     manage.py ops_bug list [--all]
-    manage.py ops_bug assign BUG-… --owner LOGIN
-    manage.py ops_bug issue BUG-… --number N        link the main GitHub Issue
-    manage.py ops_bug issue-body BUG-…              sanitized text for that Issue
+    manage.py ops_bug assign BUG-… --owner NAME
+    manage.py ops_bug issue-body BUG-…              sanitized text for the public Issue
     manage.py ops_bug status BUG-… STATUS [--root-cause …] [--fix …] [--test …] [--deployed …]
     manage.py ops_bug reopen BUG-… --reason TEXT
     manage.py ops_bug link BUG-… INC-… [--adopt-signature]
     manage.py ops_bug split INC-… --reason TEXT [--release-signature]
     manage.py ops_bug merge BUG-A BUG-B --reason TEXT       (A into B)
+    manage.py ops_bug reconcile                     records of an earlier version that lack an Issue
+    manage.py ops_bug issue BUG-… --number N        attach the real Issue to such a record
 
-`triage` works everywhere. Everything else is the bug register and runs on
-Central only.
+A record is a confirmed bug only together with one owner and one open
+Issue of truonghoangnhu/linuxlab; the number is checked against GitHub.
+If GitHub cannot be reached, the record stays a draft.
 """
 
 from django.core.management.base import BaseCommand, CommandError
@@ -33,6 +41,7 @@ class Command(BaseCommand):
         triage = sub.add_parser("triage")
         triage.add_argument("incident")
         triage.add_argument("--status", choices=Incident.Status.values)
+        triage.add_argument("--assign", help="the person who handles this incident")
         triage.add_argument("--intake")
         triage.add_argument("--cause")
 
@@ -42,6 +51,16 @@ class Command(BaseCommand):
         opened.add_argument("--owner", required=True)
         opened.add_argument("--feature", default="")
         opened.add_argument("--issue", type=int)
+
+        confirm = sub.add_parser("confirm")
+        confirm.add_argument("bug")
+        confirm.add_argument("--issue", type=int, required=True)
+
+        withdraw = sub.add_parser("withdraw")
+        withdraw.add_argument("bug")
+        withdraw.add_argument("--reason", required=True)
+
+        sub.add_parser("reconcile")
 
         sub.add_parser("show").add_argument("bug")
         sub.add_parser("list").add_argument("--all", action="store_true")
@@ -58,7 +77,7 @@ class Command(BaseCommand):
 
         status = sub.add_parser("status")
         status.add_argument("bug")
-        status.add_argument("status", choices=[value for value in BugRecord.Status.values if value != "merged"])
+        status.add_argument("status", choices=list(BugRecord.CONFIRMED_STATUSES)[1:])
         status.add_argument("--root-cause")
         status.add_argument("--fix")
         status.add_argument("--test")
@@ -126,8 +145,12 @@ class Command(BaseCommand):
                 status=options["status"],
                 intake_owner=options["intake"],
                 cause=options["cause"],
+                assigned_to=options["assign"],
             )
-            write(f"{incident.code}: status {incident.status}, intake {incident.intake_owner}")
+            write(
+                f"{incident.code}: phân loại {incident.status} | người xử lý "
+                f"{incident.assigned_to or 'chưa giao'} | đầu mối {trace.intake_display(incident.intake_owner)}"
+            )
         elif action == "open":
             bug = bugs.open_bug(
                 incident=self._incident(options["incident"]),
@@ -138,10 +161,36 @@ class Command(BaseCommand):
                 github_issue=options["issue"],
             )
             self._show(bug)
-            if bug.github_issue is None:
+            if bug.status == BugRecord.Status.DRAFT:
                 write("")
-                write("Tiếp theo: tạo MỘT GitHub Issue từ nội dung của `ops_bug issue-body`, rồi gắn số Issue:")
-                write(f"  manage.py ops_bug issue {bug.code} --number <N>")
+                write("Hồ sơ đang là BẢN NHÁP, chưa phải bug đã xác nhận.")
+                write("Tiếp theo: tạo MỘT GitHub Issue từ nội dung của `ops_bug issue-body`, rồi xác nhận:")
+                write(f"  manage.py ops_bug confirm {bug.code} --issue <N>")
+        elif action == "confirm":
+            bug = bugs.confirm_bug(self._bug(options["bug"]), options["issue"], actor=actor)
+            write(f"{bug.code}: ĐÃ XÁC NHẬN | phụ trách {bug.owner} | {bugs.ISSUE_URL.format(number=bug.github_issue)}")
+        elif action == "withdraw":
+            bug = bugs.withdraw_bug(self._bug(options["bug"]), actor=actor, reason=options["reason"])
+            write(f"{bug.code}: {bug.status}")
+        elif action == "reconcile":
+            trace.annotate(action="search", object_type="bug")
+            pending = bugs.reconcile_list()
+            if not pending:
+                write("Không có hồ sơ bug đã xác nhận nào thiếu người phụ trách hoặc GitHub Issue.")
+            for bug in pending:
+                missing = []
+                if bug.github_issue is None:
+                    missing.append("thiếu GitHub Issue")
+                if not bug.owner.strip():
+                    missing.append("thiếu người phụ trách")
+                write(
+                    f"{bug.code}  {bug.status:<18} phụ trách {bug.owner or '-':<16} "
+                    f"{', '.join(missing) or 'đã đủ, còn cờ phiên bản cũ'}  {bug.title}"
+                )
+            if pending:
+                write("")
+                write("Với mỗi hồ sơ: tạo Issue thật từ `ops_bug issue-body <BUG>`, rồi")
+                write("  manage.py ops_bug issue <BUG> --number <N>")
         elif action == "show":
             trace.annotate(action="read", object_type="bug")
             self._show(self._bug(options["bug"]))
@@ -149,7 +198,9 @@ class Command(BaseCommand):
             trace.annotate(action="search", object_type="bug")
             queryset = BugRecord.objects.all()
             if not options["all"]:
-                queryset = queryset.exclude(status__in=[BugRecord.Status.CLOSED, BugRecord.Status.MERGED])
+                queryset = queryset.exclude(
+                    status__in=[BugRecord.Status.CLOSED, BugRecord.Status.MERGED, BugRecord.Status.WITHDRAWN]
+                )
             for bug in queryset:
                 issue = f"#{bug.github_issue}" if bug.github_issue else "-"
                 write(
@@ -160,7 +211,7 @@ class Command(BaseCommand):
             bug = bugs.assign_owner(self._bug(options["bug"]), options["owner"], actor=actor)
             write(f"{bug.code}: phụ trách {bug.owner}")
         elif action == "issue":
-            bug = bugs.link_issue(self._bug(options["bug"]), options["number"], actor=actor)
+            bug = bugs.attach_issue(self._bug(options["bug"]), options["number"], actor=actor)
             write(f"{bug.code}: {bugs.ISSUE_URL.format(number=bug.github_issue)}")
         elif action == "issue-body":
             trace.annotate(action="export", object_type="bug")
@@ -209,10 +260,13 @@ class Command(BaseCommand):
         def when(value):
             return f"{value.astimezone(zone):%Y-%m-%d %H:%M %Z}" if value else "-"
 
-        issue = bugs.ISSUE_URL.format(number=bug.github_issue) if bug.github_issue else "chưa gắn"
+        issue = bugs.ISSUE_URL.format(number=bug.github_issue) if bug.github_issue else "chưa có"
         write(f"== Hồ sơ bug {bug.code}: {bug.title} ==")
-        write(f"  Đang phụ trách:      {bug.owner}")
-        write(f"  Trạng thái:          {bug.status}" + (f" (đã mở lại {bug.reopened_count} lần)" if bug.reopened_count else ""))
+        write(f"  Đang phụ trách:      {bug.owner or 'CHƯA CÓ'}")
+        state = bug.status + (" — BẢN NHÁP, chưa phải bug đã xác nhận" if bug.status == BugRecord.Status.DRAFT else "")
+        if bug.legacy_missing_issue:
+            state += " — hồ sơ của phiên bản cũ, CHƯA CÓ GitHub Issue (xem `ops_bug reconcile`)"
+        write(f"  Trạng thái:          {state}" + (f" (đã mở lại {bug.reopened_count} lần)" if bug.reopened_count else ""))
         if bug.merged_into_id:
             write(f"  Đã gộp vào:          {bug.merged_into.code}")
         write(f"  GitHub Issue chính:  {issue}")

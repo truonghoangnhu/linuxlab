@@ -22,6 +22,7 @@ import uuid
 
 from django.core.management.base import BaseCommand, CommandError
 
+from linuxlab.ops import reports as ops_reports
 from linuxlab.ops import trace
 from linuxlab.ops.commands import traced_command
 from linuxlab.sync.configuration import SyncConfigurationError, load_sync_configuration
@@ -32,6 +33,44 @@ _IDLE_SLEEP_SECONDS = 5
 _AUTH_FAULT_SLEEP_SECONDS = 60
 _REQUEUE_ACTION = "requeue"
 _INVALID_EVENT_ID_MESSAGE = "invalid event identifier"
+
+
+def flush_cycle(transport, configuration, *, now=None):
+    """One worker cycle. Returns the FlushSummary of the BUSINESS events --
+    exactly what a cycle returned before ADR-016 -- from exactly one call
+    of flush_outbox(), as before. The summary line an operator (and the
+    release gate) reads therefore still counts learner results only.
+
+    The operations module's own status reports (`ops.*`) use the same
+    Outbox and the same transport, but are prepared and sent by ops, around
+    that one call:
+
+      1. ops prepares its reports (and re-arms its own dead-lettered ones);
+      2. flush_outbox() sends the business events -- everything not `ops.*`;
+      3. ops sends its own events, unless step 2 just showed that Central
+         cannot be reached or refuses the credential (no point spending
+         their retry budget on a channel known to be down).
+
+    Nothing in steps 1 and 3 can stop or alter step 2."""
+    limits = {
+        "max_events": configuration.batch_max_events,
+        "max_bytes": configuration.batch_max_bytes,
+        "lease_seconds": configuration.lease_seconds,
+    }
+    try:
+        ops_reports.prepare_cycle()
+    except Exception as exc:  # noqa: BLE001 -- reporting must never block delivery
+        trace.fallback_logger.error("OPS_REPORT_PREPARE_FAILED error=%s", type(exc).__name__)
+    if now is not None:
+        limits["now"] = now
+    summary = flush_outbox(transport, exclude_event_type_prefix=ops_reports.OPS_EVENT_PREFIX, **limits)
+    channel_down = summary.auth_fault or summary.protocol_fault or summary.released_transient
+    if not channel_down:
+        try:
+            ops_reports.flush_reports(transport, **limits)
+        except Exception as exc:  # noqa: BLE001 -- see above
+            trace.fallback_logger.error("OPS_REPORT_FLUSH_FAILED error=%s", type(exc).__name__)
+    return summary
 
 
 class Command(BaseCommand):
@@ -188,12 +227,7 @@ class Command(BaseCommand):
                 actor_role="sync-worker",
                 action="sync",
             ):
-                summary = flush_outbox(
-                    transport,
-                    max_events=configuration.batch_max_events,
-                    max_bytes=configuration.batch_max_bytes,
-                    lease_seconds=configuration.lease_seconds,
-                )
+                summary = flush_cycle(transport, configuration)
                 self._trace_cycle(summary)
             self._report(summary)
 

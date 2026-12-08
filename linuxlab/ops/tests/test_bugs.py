@@ -12,7 +12,7 @@ pytestmark = pytest.mark.django_db
 
 
 @pytest.fixture(autouse=True)
-def _central(settings):
+def _central(settings, github):
     settings.LINUXLAB_PROFILE = "central"
 
 
@@ -32,10 +32,12 @@ def _occurrence(*, version="0.1.0", node=None, entry_point="POST learn-attempt-s
             return trace.report_incident("UNEXPECTED_ERROR", exc=exc)
 
 
-def _open(incident, **overrides):
+def _open(incident, issue=101, **overrides):
+    """A confirmed bug: drafted from the incident and confirmed with a main
+    Issue of the fake repository (the `github` fixture)."""
     values = {"title": "Submit crashes", "owner": "maintainer-a", "actor": "tester"}
     values.update(overrides)
-    return bugs.open_bug(incident=incident, **values)
+    return bugs.open_bug(incident=incident, github_issue=issue, **values)
 
 
 def test_many_occurrences_on_many_nodes_and_versions_group_under_one_bug(settings):
@@ -70,16 +72,20 @@ def test_the_same_defect_cannot_get_a_second_main_record(settings):
 
 
 def test_one_github_issue_is_the_main_record_of_exactly_one_bug(settings):
-    bug_a = _open(_occurrence(settings=settings))
-    bug_b = _open(_occurrence(entry_point="POST other-route", settings=settings), title="Other defect")
+    bug_a = _open(_occurrence(settings=settings), issue=101)
+    draft_b = bugs.open_bug(
+        incident=_occurrence(entry_point="POST other-route", settings=settings),
+        title="Other defect", owner="maintainer-b", actor="tester",
+    )  # fmt: skip
 
-    bugs.link_issue(bug_a, 41, actor="tester")
     with pytest.raises(bugs.BugError, match="already the main record"):
-        bugs.link_issue(bug_b, 41, actor="tester")
-    with pytest.raises(bugs.BugError, match="already has main issue"):
-        bugs.link_issue(bug_a, 42, actor="tester")
+        bugs.confirm_bug(draft_b, 101, actor="tester")
+    with pytest.raises(bugs.BugError, match="already confirmed with main issue #101"):
+        bugs.confirm_bug(bug_a, 102, actor="tester")
+    draft_b.refresh_from_db()
+    assert (draft_b.status, draft_b.github_issue) == ("draft", None)
     with pytest.raises(IntegrityError), transaction.atomic():
-        BugRecord.objects.filter(pk=bug_b.pk).update(github_issue=41)  # the database refuses too
+        BugRecord.objects.filter(pk=draft_b.pk).update(github_issue=101)  # the database refuses too
 
 
 def test_fixed_in_code_and_deployed_are_separate_states_with_required_facts(settings):
@@ -102,7 +108,7 @@ def test_fixed_in_code_and_deployed_are_separate_states_with_required_facts(sett
     bug.refresh_from_db()
     assert bug.status == "closed"
     events = [entry.event for entry in bug.history.all()]
-    assert events == ["confirmed", "status", "status", "status", "status"]
+    assert events == ["drafted", "confirmed", "status", "status", "status", "status"]
 
 
 def test_recurrence_after_closing_reopens_the_same_record_with_its_history(settings):
@@ -122,7 +128,9 @@ def test_recurrence_after_closing_reopens_the_same_record_with_its_history(setti
     last = bug.history.last()
     assert last.event == "reopened"
     assert again.code in last.detail and "closed" in last.detail
+    assert "reopen GitHub issue #101" in last.detail
     assert bug.fix_ref == "PR #9"  # what was tried before stays visible
+    assert (bug.owner, bug.github_issue) == ("maintainer-a", 101)  # still one owner, one Issue
 
 
 def test_owner_changes_are_single_valued_and_recorded(settings):
@@ -150,15 +158,17 @@ def test_a_wrong_grouping_can_be_split_and_two_records_can_be_merged(settings):
     assert bug.occurrence_count == 1
     assert _occurrence(settings=settings).bug_id is None  # the signature no longer auto-groups
 
-    other = _open(_occurrence(entry_point="POST other-route", settings=settings), title="Same defect, other route")
-    bugs.link_issue(other, 77, actor="tester")
+    other = _open(
+        _occurrence(entry_point="POST other-route", settings=settings), issue=107, title="Same defect, other route"
+    )
     merged = bugs.merge_bugs(other, bug, actor="tester", reason="one root cause")
 
     other.refresh_from_db()
     assert merged.pk == bug.pk
     assert (other.status, other.merged_into_id) == ("merged", bug.pk)
     assert merged.occurrence_count == 2
-    assert "close issue #77 as a duplicate" in other.history.last().detail
+    assert "close issue #107 as a duplicate" in other.history.last().detail
+    assert merged.github_issue == 101  # the surviving record keeps its one main Issue
     assert _occurrence(entry_point="POST other-route", settings=settings).bug_id == bug.pk
 
 

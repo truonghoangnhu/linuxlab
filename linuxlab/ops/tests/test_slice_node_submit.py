@@ -117,11 +117,12 @@ def test_unexpected_error_shows_an_incident_code_and_keeps_the_exception_text_ou
     body = response.json()
     incident = Incident.objects.get()
     assert body["incident"] == incident.code == response[INCIDENT_HEADER]
-    assert incident.code.startswith("INC-")
+    assert incident.code.startswith("INC-11111111-")  # names the Node it happened on
     assert incident.error_code == "UNEXPECTED_ERROR"
     assert incident.exception_type == "builtins.RuntimeError"
     assert incident.status == "new"
-    assert incident.intake_owner == "node-administrator"
+    assert incident.intake_owner == ""  # none configured on this Node...
+    assert "chưa cấu hình đầu mối" in body["intake"]  # ...and the screen says so
     assert incident.cause == "under_investigation"
     assert incident.operation_id == uuid.UUID(response[OPERATION_HEADER])
 

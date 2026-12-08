@@ -59,6 +59,7 @@ def test_an_offline_node_keeps_the_incident_and_central_gets_exactly_one_copy(no
 
 
 def test_central_materializes_a_node_incident_it_has_never_seen(node, settings):
+    settings.LINUXLAB_INCIDENT_INTAKE = "Cô Lan (synthetic)"
     credential = issue_node_registration("Synthetic lab", node_id=NODE_ID)
     incident = _crash_on_node(node)
     occurred_at, code, incident_id = incident.occurred_at, incident.code, incident.incident_id
@@ -71,7 +72,8 @@ def test_central_materializes_a_node_incident_it_has_never_seen(node, settings):
     assert received.received_from_node is True
     assert received.origin_node_id == NODE_ID
     assert received.recorded_at >= occurred_at  # when Central learned of it, kept apart from when it happened
-    assert received.status == "new" and received.intake_owner
+    assert received.status == "new"
+    assert received.intake_owner == "Cô Lan (synthetic)"  # the contact configured on that Node
 
 
 def test_an_outage_dead_letter_is_a_local_incident_and_queues_nothing_new(node, settings):

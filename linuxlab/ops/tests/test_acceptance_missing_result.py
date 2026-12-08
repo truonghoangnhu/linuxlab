@@ -70,6 +70,7 @@ def test_from_the_teachers_code_to_the_final_state(node):
     assert "trạng thái pending, số lần gửi hỏng 3" in report  # retries
     assert "lỗi gần nhất: TRANSIENT_FAILURE" in report
     assert "Số lần máy này (Central) được gửi sự kiện: 0" in report
+    assert "Tình trạng kết quả: Node ĐÃ LƯU; ĐANG CHỜ GỬI lên Central" in report
     assert "Central CHƯA xác nhận sự kiện" in report  # "Node saved" != "Central confirmed"
     assert re.search(r"\d{2}:\d{2}:\d{2}Z \(\d{2}:\d{2}:\d{2} \+07\)", report)  # UTC and local time
 
@@ -98,7 +99,8 @@ def test_from_the_teachers_code_to_the_final_state(node):
     assert str(event_id) in by_object and "Central ĐÃ xác nhận sự kiện" in by_object
 
 
-def test_a_confirmed_defect_opens_exactly_one_bug_record_with_its_owner(node, settings):
+def test_a_confirmed_defect_opens_exactly_one_bug_record_with_its_owner(node, settings, github):
+    settings.LINUXLAB_INCIDENT_INTAKE = "Cô Lan (synthetic)"
     codes = []
     for _ in range(2):  # the same defect bites two students, each at their own machine
         client = Client()
@@ -113,25 +115,39 @@ def test_a_confirmed_defect_opens_exactly_one_bug_record_with_its_owner(node, se
     report = _lookup(codes[0])
     assert f"== Sự cố {codes[0]}" in report
     assert "Mã lỗi: UNEXPECTED_ERROR" in report
-    assert "Phân loại: new | Đầu mối tiếp nhận: node-administrator" in report
+    assert "Phân loại: new | Đầu mối tiếp nhận: Cô Lan (synthetic)" in report
+    assert "Người xử lý: chưa giao" in report
     assert "Nguyên nhân: đang xác minh" in report
     assert "Hồ sơ bug: chưa có" in report
     assert re.search(r"learning +request\.completed +submit +failure", report)
 
-    # ...and, on Central, confirms the defect: one record, one owner.
+    # ...and, on Central, records the suspected defect. GitHub is down right
+    # now: intake, classification and hand-over still work; confirmation waits.
     settings.LINUXLAB_PROFILE = "central"
+    github.go_down()
+    call_command("ops_bug", "triage", codes[0], "--assign", "maintainer-a", "--status", "investigating", stdout=StringIO())
     out = StringIO()
     call_command(
         "ops_bug", "open", codes[0], "--title", "Submit fails on Node", "--owner", "maintainer-a", stdout=out
     )
     bug = BugRecord.objects.get()
-    assert f"== Hồ sơ bug {bug.code}" in out.getvalue()
-    assert "Đang phụ trách:      maintainer-a" in out.getvalue()
+    assert "BẢN NHÁP, chưa phải bug đã xác nhận" in out.getvalue()
+    from django.core.management.base import CommandError
+
+    with pytest.raises(CommandError, match="GitHub could not be asked"):
+        call_command("ops_bug", "confirm", bug.code, "--issue", "103", stdout=StringIO())
+    bug.refresh_from_db()
+    assert (bug.status, bug.github_issue) == ("draft", None)
+
+    # GitHub is back: one owner and one main Issue, recorded together.
+    github.come_back()
+    out = StringIO()
+    call_command("ops_bug", "confirm", bug.code, "--issue", "103", stdout=out)
+    bug.refresh_from_db()
+    assert (bug.status, bug.owner, bug.github_issue) == ("confirmed", "maintainer-a", 103)
+    assert "ĐÃ XÁC NHẬN | phụ trách maintainer-a" in out.getvalue()
     assert bug.occurrence_count == 2  # both occurrences, one record
     assert {incident.code for incident in bug.incidents.all()} == set(codes)
-
-    call_command("ops_bug", "issue", bug.code, "--number", "12", stdout=StringIO())
-    from django.core.management.base import CommandError
 
     with pytest.raises(CommandError, match="already belongs to"):
         call_command(
@@ -141,5 +157,5 @@ def test_a_confirmed_defect_opens_exactly_one_bug_record_with_its_owner(node, se
 
     # Either teacher's code now shows the record and who is responsible.
     after = _lookup(codes[1])
-    assert f"Hồ sơ bug: {bug.code} (GitHub Issue #12) | trạng thái confirmed | phụ trách maintainer-a" in after
+    assert f"Hồ sơ bug: {bug.code} (GitHub Issue #103) | trạng thái confirmed | phụ trách maintainer-a" in after
     assert Incident.objects.filter(status="bug_confirmed").count() == 2

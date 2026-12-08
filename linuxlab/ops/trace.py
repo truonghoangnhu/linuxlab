@@ -60,24 +60,61 @@ _INCIDENT_MARK = "_linuxlab_incident"
 
 
 # --- codes ----------------------------------------------------------------
+#
+# A code shown to a person names where it was issued, so that an operator who
+# starts at Central with nothing but the code knows which Node to ask about:
+#
+#     OP-94B5B5B9-AA68-A581-4186     issued by the Node whose id starts 94b5b5b9
+#     OP-C-AA68-A581-4186            issued by Central
+#     OP-L-AA68-A581-4186            issued by a Node that has no Node id yet
+#     OP-AA68-A581-4186              legacy form (before origins): no Node in it
+#
+# The origin is the first eight hex digits of the Node id -- the same digits
+# its registration shows -- never a name. The rest is the start of the UUID.
+
+CENTRAL_ORIGIN = "C"
+UNIDENTIFIED_NODE_ORIGIN = "L"
 
 
-def _grouped(prefix: str, value: uuid.UUID, groups: int) -> str:
+def origin_tag(profile=None, node_id=None) -> str:
+    """The origin part of a code for an instance of `profile` with
+    `node_id`; for this instance when called without arguments."""
+    if profile is None:
+        profile = getattr(settings, "LINUXLAB_PROFILE", "")
+        node_id = _node_id()
+    if profile != "node":
+        return CENTRAL_ORIGIN
+    if node_id is None:
+        return UNIDENTIFIED_NODE_ORIGIN
+    return uuid.UUID(str(node_id)).hex[:8].upper()
+
+
+def _grouped(prefix: str, value: uuid.UUID, groups: int, origin: str | None) -> str:
     digits = value.hex.upper()
-    return prefix + "-" + "-".join(digits[i * 4 : i * 4 + 4] for i in range(groups))
+    parts = [prefix] + ([origin] if origin else [])
+    parts += [digits[i * 4 : i * 4 + 4] for i in range(groups)]
+    return "-".join(parts)
 
 
-def operation_code(operation_id: uuid.UUID) -> str:
-    """Short form of an operation id, safe to read aloud or photograph."""
-    return _grouped("OP", operation_id, 3)
+def operation_code(operation_id: uuid.UUID, *, origin: str | None = None) -> str:
+    """Short form of an operation id, safe to read aloud or photograph.
+    `origin` defaults to this instance; pass a record's own origin (see
+    code_origin_of) when showing a code issued elsewhere."""
+    return _grouped("OP", operation_id, 3, origin or origin_tag())
 
 
-def incident_code(incident_id: uuid.UUID) -> str:
-    return _grouped("INC", incident_id, 3)
+def incident_code(incident_id: uuid.UUID, *, origin: str | None = None) -> str:
+    return _grouped("INC", incident_id, 3, origin or origin_tag())
 
 
 def bug_code(bug_id: uuid.UUID) -> str:
-    return _grouped("BUG", bug_id, 2)
+    return _grouped("BUG", bug_id, 2, None)  # bugs exist on Central only
+
+
+def code_origin_of(record) -> str:
+    """The origin tag a stored OperationRecord (or anything with
+    origin_profile / origin_node_id) was issued under."""
+    return origin_tag(record.origin_profile, record.origin_node_id)
 
 
 # --- context ----------------------------------------------------------------
@@ -225,13 +262,19 @@ def _where():
     }
 
 
-def default_intake_owner() -> str:
-    configured = getattr(settings, "LINUXLAB_INCIDENT_INTAKE", "")
-    if configured:
-        return str(configured)[:100]
-    if getattr(settings, "LINUXLAB_PROFILE", "") == "node":
-        return "node-administrator"
-    return "system-administrator"
+INTAKE_NOT_CONFIGURED = "chưa cấu hình đầu mối tiếp nhận (đặt LINUXLAB_INCIDENT_INTAKE)"
+
+
+def configured_intake() -> str:
+    """This deployment's incident intake contact (LINUXLAB_INCIDENT_INTAKE),
+    or "" when none is configured. Nothing is invented in its place: an
+    empty value is stored as empty and shown as "not configured", so the
+    Owner can see which deployment still needs one."""
+    return str(getattr(settings, "LINUXLAB_INCIDENT_INTAKE", "") or "").strip()[:100]
+
+
+def intake_display(value) -> str:
+    return value or INTAKE_NOT_CONFIGURED
 
 
 # --- writing ----------------------------------------------------------------
@@ -318,6 +361,9 @@ def record_step(step, *, outcome=OperationRecord.Outcome.SUCCESS, required=False
     record = _build_record(context, step=step, outcome=outcome, overrides=overrides)
     if required:
         record.save()
+        from . import reports
+
+        reports.note_required_step(context, record)  # same transaction as the change
         return record
     try:
         if connection.in_atomic_block:
@@ -447,18 +493,21 @@ def report_incident(
         related_event_id=related_event_id,
         occurred_at=occurred_at or timezone.now(),
         status=Incident.Status.OPERATIONAL if entry.operational else Incident.Status.NEW,
-        intake_owner=default_intake_owner(),
+        intake_owner=configured_intake(),
         cause=UNDER_INVESTIGATION,
         **{**_where(), **({"origin_node_id": about_node_id} if about_node_id else {})},
     )
     try:
         with transaction.atomic():
             incident.save()
-            from . import bugs, sync_bridge
+            from . import bugs, reports, sync_bridge
 
             bugs.attach_to_known_bug(incident)
             if sync_to_central:
                 sync_bridge.enqueue_incident(incident)
+                # The person at the screen was shown this operation's code
+                # too: Central must be able to answer for it.
+                reports.note_incident(context, incident)
     except Exception as write_error:  # noqa: BLE001 -- the caller's own failure must still surface
         _fallback(f"incident:{error_code}", context, write_error)
         return None

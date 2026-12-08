@@ -74,14 +74,14 @@ def submit(client, attempt, world, option="a"):
 class HttpBridgeTransport:
     """Carries a batch to Central's REAL view (middleware included) through
     the Django test client. `offline=True` behaves like an unreachable
-    Central; `lose_first_ack=True` delivers the batch but drops the first
-    response, as a lost acknowledgement would."""
+    Central; `lose_first_ack=True` / `lose_acks_of_sends={n, ...}` deliver
+    the batch but drop that response, as a lost acknowledgement would."""
 
-    def __init__(self, node_id, secret, *, offline=False, lose_first_ack=False):
+    def __init__(self, node_id, secret, *, offline=False, lose_first_ack=False, lose_acks_of_sends=()):
         self.node_id = node_id
         self.secret = secret
         self.offline = offline
-        self.lose_ack = lose_first_ack
+        self.lose_acks_of_sends = set(lose_acks_of_sends) | ({1} if lose_first_ack else set())
         self.sends = 0
 
     def send_batch(self, envelopes):
@@ -96,8 +96,7 @@ class HttpBridgeTransport:
             HTTP_X_LINUXLAB_NODE_ID=str(self.node_id),
         )
         assert response.status_code == 200, response.content
-        if self.lose_ack:
-            self.lose_ack = False
+        if self.sends in self.lose_acks_of_sends:
             raise TransientTransportError("acknowledgement lost")
         return BatchAck(
             results=tuple(

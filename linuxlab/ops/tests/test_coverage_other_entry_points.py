@@ -18,6 +18,7 @@ from linuxlab.learning.models import Result
 from linuxlab.learning.services import claim_activity_completion
 from linuxlab.ops.models import Incident, OperationRecord
 from linuxlab.sync.authentication import issue_node_registration
+from linuxlab.sync.models import OutboxMessage
 
 from ._world import NODE_ID, HttpBridgeTransport, start_attempt, submit
 
@@ -70,7 +71,10 @@ def test_a_sync_cycle_with_work_is_traced_and_an_idle_one_is_not(node):
     offline_cycle = OperationRecord.objects.get(step="sync.cycle")
     assert (offline_cycle.outcome, offline_cycle.error_code) == ("failure", "SYNC_DELIVERY_DEFERRED")
     assert (offline_cycle.actor_kind, offline_cycle.actor_id) == ("service", str(NODE_ID))
+    # The cycle record -- like the summary line -- counts the business event only; this Node's
+    # report about it waits for its own pass, which is skipped while Central is unreachable.
     assert offline_cycle.object_count == 1 and offline_cycle.scope["released_transient"] == 1
+    assert OutboxMessage.objects.filter(event_type="ops.operation.reported", attempts=0).count() == 1
     assert offline_cycle.trigger == "worker_cycle"
 
     with patch(command, return_value=HttpBridgeTransport(NODE_ID, credential.secret)):

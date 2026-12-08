@@ -24,6 +24,7 @@ from .models import OperationRecord
 from .routes import describe_route
 
 OPERATION_HEADER = "X-LinuxLab-Operation-Id"
+OPERATION_CODE_HEADER = "X-LinuxLab-Operation-Code"  # what the page shows: names the issuing Node
 INCIDENT_HEADER = "X-LinuxLab-Incident"
 
 _UNTRACED_PATHS = frozenset({"/healthz", "/readyz", "/health/", "/ready/", "/api/v1/sync/probe/", "/favicon.ico"})
@@ -71,12 +72,15 @@ def error_response(request, context, incident):
     payload = {
         "operation": context.code,
         "incident": incident.code if incident is not None else "",
+        # Who to tell. If the deployment has not configured a contact, the
+        # page says exactly that instead of naming someone who does not exist.
+        "intake": trace.intake_display(trace.configured_intake()),
     }
     if _wants_json(request):
         return JsonResponse(
             {
                 "error": "LinuxLab could not complete this request.",
-                "message": "LinuxLab gặp lỗi khi xử lý yêu cầu. Hãy báo giáo viên mã sự cố.",
+                "message": "LinuxLab gặp lỗi khi xử lý yêu cầu. Hãy báo đầu mối tiếp nhận mã sự cố.",
                 **payload,
             },
             status=500,
@@ -150,6 +154,7 @@ class OperationTraceMiddleware:
             scope={**context.scope, "http_status": status},
         )
         response[OPERATION_HEADER] = str(context.operation_id)
+        response[OPERATION_CODE_HEADER] = context.code
         incident = context.first_incident
         if incident is not None:
             response[INCIDENT_HEADER] = incident.code

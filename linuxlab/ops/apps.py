@@ -10,4 +10,4 @@ class OpsConfig(AppConfig):
         # Register the one ops sync contract (Node incidents -> Central)
         # through sync's public contract registry, at startup, exactly as
         # sync registers activity.completed.
-        from . import sync_bridge  # noqa: F401
+        from . import reports, sync_bridge  # noqa: F401

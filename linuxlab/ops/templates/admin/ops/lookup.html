@@ -1,0 +1,11 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<form method="get" id="linuxlab-ops-lookup">
+  <label for="q">Mã trên màn hình (OP-…, INC-…), mã bài làm (attempt:…) hoặc mã sự kiện:</label>
+  <input type="text" name="q" id="q" value="{{ query }}" size="50" autofocus>
+  <input type="submit" value="Tra cứu">
+</form>
+{% if problem %}<p class="errornote">{{ problem }}</p>{% endif %}
+{% if lines %}<pre id="linuxlab-ops-result">{% for line in lines %}{{ line }}
+{% endfor %}</pre>{% endif %}
+{% endblock %}

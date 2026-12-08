@@ -23,10 +23,17 @@ from django.db.models import Q
 from django.utils import timezone
 
 from linuxlab.learning.services import describe_attempt
-from linuxlab.sync.status import describe_inbox_event, describe_outbox_event, events_for_aggregate
+from linuxlab.sync.status import (
+    describe_inbox_event,
+    describe_node,
+    describe_outbox_event,
+    events_for_aggregate,
+    find_nodes_by_id_prefix,
+    last_received_from_node,
+)
 
 from . import trace
-from .models import BugRecord, Incident, OperationRecord
+from .models import BugRecord, Incident, NodeOperationReport, OperationRecord
 
 VIEW_PERMISSION = "ops.view_operationrecord"
 EXPORT_PERMISSION = "ops.export_operationrecord"
@@ -46,18 +53,51 @@ def _prefix_range(hex_prefix):
     return low, high
 
 
+@dataclass(frozen=True)
+class Code:
+    """A parsed OP-/INC-/BUG- code. `origin` is the issuing instance:
+    eight hex digits of a Node id, "C" (Central), "L" (a Node without an
+    id), or None for a legacy code that carries no origin."""
+
+    kind: str
+    digits: str
+    origin: str | None = None
+
+    @property
+    def node_prefix(self):
+        return self.origin.lower() if self.origin and len(self.origin) == 8 else None
+
+
+_HEX = set("0123456789ABCDEF")
+
+
+def parse_code(text):
+    upper = (text or "").strip().upper()
+    for prefix, kind in (("OP-", "operation"), ("INC-", "incident"), ("BUG-", "bug")):
+        if not upper.startswith(prefix):
+            continue
+        groups = upper[len(prefix) :].split("-")
+        origin = None
+        if kind != "bug" and groups and (groups[0] in ("C", "L") or len(groups[0]) == 8):
+            origin, groups = groups[0], groups[1:]
+            if len(origin) == 8 and not set(origin) <= _HEX:
+                raise LookupProblem(f"malformed {kind} code: {text}")
+        digits = "".join(groups)
+        if not digits or not set(digits) <= _HEX or len(digits) > 32 or any(len(g) != 4 for g in groups):
+            raise LookupProblem(f"malformed {kind} code: {text}")
+        return Code(kind, digits.lower(), origin)
+    return None
+
+
 def parse_reference(text):
     """('operation'|'incident'|'bug'|'uuid'|'object', value) for anything
     an operator may have been given: OP-…, INC-…, BUG-…, a full UUID, or
-    `type:id` such as `attempt:<uuid>`."""
+    `type:id` such as `attempt:<uuid>`. For a code the value is its hex
+    digits; use parse_code() to also get the issuing Node."""
     text = (text or "").strip()
-    upper = text.upper()
-    for prefix, kind in (("OP-", "operation"), ("INC-", "incident"), ("BUG-", "bug")):
-        if upper.startswith(prefix):
-            digits = upper[len(prefix) :].replace("-", "")
-            if not digits or any(ch not in "0123456789ABCDEF" for ch in digits) or len(digits) > 32:
-                raise LookupProblem(f"malformed {kind} code: {text}")
-            return kind, digits.lower()
+    code = parse_code(text)
+    if code is not None:
+        return code.kind, code.digits
     if ":" in text:
         object_type, _, object_id = text.partition(":")
         if object_type and object_id:
@@ -102,13 +142,15 @@ class Filters:
     status: str | None = None
     error_code: str | None = None
     limit: int = DEFAULT_LIMIT
+    code: Code | None = None  # the code as typed, when the lookup started from one
+    reference: str = ""
 
     def described(self) -> dict:
         """The scope of a lookup, for the trace of the lookup itself."""
         return {
             name: str(value)
             for name, value in vars(self).items()
-            if value is not None and name != "limit"
+            if value not in (None, "") and name not in ("limit", "code")
         }
 
 
@@ -181,25 +223,118 @@ def find_operations(filters: Filters):
 
 def filters_for_reference(text) -> Filters:
     kind, value = parse_reference(text)
+    code = parse_code(text)
     if kind == "operation":
-        return Filters(operation=value)
+        return Filters(operation=value, code=code, reference=text.strip())
     if kind == "incident":
-        return Filters(incident=value)
+        return Filters(incident=value, code=code, reference=text.strip())
     if kind == "object":
-        return Filters(object_type=value[0], object_id=value[1])
+        return Filters(object_type=value[0], object_id=value[1], reference=text.strip())
     if kind == "bug":
         raise LookupProblem("use `ops_bug show` for a BUG- code")
     # A bare UUID: whatever it is the id of.
     text = str(value)
-    if OperationRecord.objects.filter(operation_id=value).exists():
-        return Filters(operation=text)
+    if (
+        OperationRecord.objects.filter(operation_id=value).exists()
+        or NodeOperationReport.objects.filter(operation_id=value).exists()
+    ):
+        return Filters(operation=text, reference=text)
     if Incident.objects.filter(incident_id=value).exists():
-        return Filters(incident=text)
+        return Filters(incident=text, reference=text)
     if OperationRecord.objects.filter(related_event_id=value).exists():
-        return Filters(event_id=value)
+        return Filters(event_id=value, reference=text)
     if describe_outbox_event(value) or describe_inbox_event(value):
-        return Filters(event_id=value)
-    return Filters(object_id=text)
+        return Filters(event_id=value, reference=text)
+    return Filters(object_id=text, reference=text)
+
+
+def find_node_reports(filters: Filters):
+    """Central: the reports Nodes sent about their own operations."""
+    queryset = NodeOperationReport.objects.all()
+    if filters.operation:
+        queryset = _uuid_filter(queryset, "operation_id", filters.operation)
+    if filters.incident:
+        codes = [item.code for item in find_incidents(Filters(incident=filters.incident))]
+        if filters.code is not None and filters.reference:
+            codes.append(filters.reference.upper())
+        queryset = queryset.filter(incident_code__in=codes)
+    if filters.event_id:
+        queryset = queryset.filter(related_event_id=filters.event_id)
+    if filters.object_id:
+        queryset = queryset.filter(object_id=filters.object_id)
+    if filters.object_type:
+        queryset = queryset.filter(object_type=filters.object_type)
+    if filters.node_id:
+        queryset = queryset.filter(node_id=filters.node_id)
+    if filters.since:
+        queryset = queryset.filter(occurred_at__gte=filters.since)
+    if filters.until:
+        queryset = queryset.filter(occurred_at__lte=filters.until)
+    if filters.outcome:
+        queryset = queryset.filter(outcome=filters.outcome)
+    if filters.error_code:
+        queryset = queryset.filter(error_code=filters.error_code)
+    if filters.status and not (filters.incident or filters.operation):
+        return NodeOperationReport.objects.none()  # an incident-status search is not about reports
+    return queryset.order_by("occurred_at", "id")[: filters.limit]
+
+
+# Where a result stands, in the four words an operator needs.
+NODE_SAVED = "node_saved"  # saved on the Node; no sync event exists for it
+WAITING_TO_SEND = "waiting_to_send"
+RETRIES_EXHAUSTED = "retries_exhausted"  # dead_letter
+CENTRAL_CONFIRMED = "central_confirmed"
+NOT_APPLICABLE = "not_applicable"  # the operation has no result to deliver
+
+VERDICT_TEXT = {
+    NODE_SAVED: "Node ĐÃ LƯU; KHÔNG có sự kiện đồng bộ (đồng bộ tắt lúc thao tác) — kết quả chỉ nằm tại Node",
+    WAITING_TO_SEND: "Node ĐÃ LƯU; ĐANG CHỜ GỬI lên Central",
+    RETRIES_EXHAUSTED: "Node ĐÃ LƯU; ĐÃ HẾT LƯỢT THỬ gửi (dead_letter) — cần requeue tại Node",
+    CENTRAL_CONFIRMED: "Central ĐÃ XÁC NHẬN",
+    NOT_APPLICABLE: "tác vụ này không có kết quả cần gửi lên Central",
+}
+
+
+def verdict_for(delivery_state, *, central_holds_event=False) -> str:
+    """One of the four states. What Central itself holds outranks what a
+    Node last reported: a report may be older than the delivery."""
+    if central_holds_event or delivery_state == "delivered":
+        return CENTRAL_CONFIRMED
+    return {
+        "pending": WAITING_TO_SEND,
+        "in_flight": WAITING_TO_SEND,
+        "dead_letter": RETRIES_EXHAUSTED,
+        "not_enqueued": NODE_SAVED,
+    }.get(delivery_state, NOT_APPLICABLE)
+
+
+@dataclass
+class Origin:
+    """What this instance knows about where a code was issued, when it has
+    no record of the operation itself. Only facts; nothing inferred."""
+
+    code: Code
+    here: bool = False  # the code says it was issued by this very instance
+    nodes: list = field(default_factory=list)  # registered Nodes matching the code's origin
+    last_received: dict = field(default_factory=dict)  # node_id -> when Central last heard from it
+    known_intake: dict = field(default_factory=dict)  # node_id -> (contact, as of)
+
+
+def describe_origin(code: Code) -> Origin:
+    origin = Origin(code)
+    origin.here = code.origin == trace.origin_tag()
+    if code.node_prefix is None:
+        return origin
+    origin.nodes = find_nodes_by_id_prefix(code.node_prefix)
+    for node in origin.nodes:
+        node_id = node["node_id"]
+        origin.last_received[node_id] = last_received_from_node(node_id)
+        latest = (
+            NodeOperationReport.objects.filter(node_id=node_id).exclude(intake_owner="").order_by("-reported_at").first()
+        )
+        if latest is not None:
+            origin.known_intake[node_id] = (latest.intake_owner, latest.reported_at)
+    return origin
 
 
 # --- the picture ------------------------------------------------------------
@@ -235,10 +370,19 @@ class Picture:
     bugs: list = field(default_factory=list)
     events: list = field(default_factory=list)
     attempts: list = field(default_factory=list)
+    reports: list = field(default_factory=list)  # NodeOperationReport rows (Central)
+    origin: Origin | None = None  # set when a code was looked up and nothing is held here
 
     @property
     def empty(self) -> bool:
-        return not (self.operations or self.incidents or self.events or self.attempts)
+        return not (self.operations or self.incidents or self.events or self.attempts or self.reports)
+
+    def event_status(self, event_id):
+        return next((status for status in self.events if status.event_id == event_id), None)
+
+    def node_name(self, node_id):
+        node = describe_node(node_id) if node_id else None
+        return node["display_name"] if node else ""
 
 
 def _event_status(event_id):
@@ -263,6 +407,7 @@ def build_picture(filters: Filters) -> Picture:
 
     operations = list(find_operations(filters))
     incidents = list(find_incidents(filters))
+    reports = list(find_node_reports(filters))
     known = {record.operation_id for record in operations}
     extra_operations = {incident.operation_id for incident in incidents} - known
     if extra_operations:
@@ -277,7 +422,7 @@ def build_picture(filters: Filters) -> Picture:
     attempt_ids = []
     if filters.event_id:
         event_ids.append(filters.event_id)
-    for item in [*operations, *incidents]:
+    for item in [*operations, *incidents, *reports]:
         if item.related_event_id and item.related_event_id not in event_ids:
             event_ids.append(item.related_event_id)
         if item.object_type == "attempt" and item.object_id and item.object_id not in attempt_ids:
@@ -325,7 +470,19 @@ def build_picture(filters: Filters) -> Picture:
     for incident in incidents:
         if incident.bug_id and incident.bug not in bugs:
             bugs.append(incident.bug)
-    return Picture(filters, operations, incidents, bugs, events, attempts)
+    known_incident_codes = {incident.code for incident in incidents}
+    report_incident_codes = {report.incident_code for report in reports if report.incident_code}
+    if report_incident_codes - known_incident_codes:
+        for incident in Incident.objects.select_related("bug").filter(
+            code__in=report_incident_codes - known_incident_codes
+        ):
+            incidents.append(incident)
+            if incident.bug_id and incident.bug not in bugs:
+                bugs.append(incident.bug)
+    picture = Picture(filters, operations, incidents, bugs, events, attempts, reports)
+    if picture.empty and filters.code is not None:
+        picture.origin = describe_origin(filters.code)
+    return picture
 
 
 def find_bug(code_or_issue):
@@ -375,7 +532,7 @@ def authorized_picture(user, filters: Filters) -> Picture:
             action=OperationRecord.Action.SEARCH,
             object_type="trace",
             scope=filters.described(),
-            object_count=len(picture.operations) + len(picture.incidents),
+            object_count=len(picture.operations) + len(picture.incidents) + len(picture.reports),
             **actor,
         )
     return picture
@@ -387,7 +544,7 @@ def export_rows(picture: Picture) -> list[dict]:
     return [
         {
             "operation_id": str(record.operation_id),
-            "operation_code": trace.operation_code(record.operation_id),
+            "operation_code": trace.operation_code(record.operation_id, origin=trace.code_origin_of(record)),
             "occurred_at_utc": record.occurred_at.isoformat(),
             "occurred_at_local": record.occurred_at.astimezone(zone).isoformat(),
             "recorded_at_utc": record.recorded_at.isoformat(),

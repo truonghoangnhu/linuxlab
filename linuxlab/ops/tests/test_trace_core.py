@@ -17,11 +17,22 @@ def _open():
     return trace.operation(component="test", entry_point="test:entry", trigger="test")
 
 
-def test_codes_are_short_stable_forms_of_the_ids():
+def test_a_code_names_the_instance_that_issued_it(settings):
     value = uuid.UUID("1a2b3c4d-5e6f-4789-8abc-def012345678")
-    assert trace.operation_code(value) == "OP-1A2B-3C4D-5E6F"
-    assert trace.incident_code(value) == "INC-1A2B-3C4D-5E6F"
-    assert trace.bug_code(value) == "BUG-1A2B-3C4D"
+
+    settings.LINUXLAB_PROFILE = "central"
+    assert trace.operation_code(value) == "OP-C-1A2B-3C4D-5E6F"
+    assert trace.incident_code(value) == "INC-C-1A2B-3C4D-5E6F"
+
+    settings.LINUXLAB_PROFILE = "node"
+    settings.LINUXLAB_NODE_ID = "94b5b5b9-09af-4340-94c7-fdabf584e754"
+    assert trace.operation_code(value) == "OP-94B5B5B9-1A2B-3C4D-5E6F"  # the Node id's own first eight digits
+    assert trace.incident_code(value) == "INC-94B5B5B9-1A2B-3C4D-5E6F"
+
+    settings.LINUXLAB_NODE_ID = None  # a Node that was never provisioned for sync
+    assert trace.operation_code(value) == "OP-L-1A2B-3C4D-5E6F"
+
+    assert trace.bug_code(value) == "BUG-1A2B-3C4D"  # bugs exist on Central only
 
 
 def test_steps_of_one_operation_share_its_id_and_its_who_where_what():
@@ -118,19 +129,25 @@ def test_one_incident_per_occurrence_however_many_layers_report_it():
     assert "SENTINEL" not in repr(Incident.objects.values().get())
 
 
-def test_a_new_incident_always_has_a_classification_and_an_intake_owner(settings):
+def test_a_new_incident_always_has_a_classification_and_shows_the_configured_intake(settings):
     settings.LINUXLAB_PROFILE = "central"
+    settings.LINUXLAB_INCIDENT_INTAKE = "Thầy Minh (synthetic) - 0000 000 000"
     with _open():
         unexpected = trace.report_incident("UNEXPECTED_ERROR")
         operational = trace.report_incident("SYNC_DEAD_LETTER_TRANSIENT", object_id="e1")
     assert (unexpected.status, unexpected.intake_owner, unexpected.cause) == (
-        "new", "system-administrator", "under_investigation",
+        "new", "Thầy Minh (synthetic) - 0000 000 000", "under_investigation",
     )  # fmt: skip
     assert operational.status == "operational"  # an outage is not a defect by itself
 
-    settings.LINUXLAB_INCIDENT_INTAKE = "Cô Lan (phòng máy)"
+
+def test_an_unconfigured_intake_is_stored_empty_and_shown_as_not_configured(settings):
+    settings.LINUXLAB_INCIDENT_INTAKE = ""
     with _open():
-        assert trace.report_incident("UNEXPECTED_ERROR").intake_owner == "Cô Lan (phòng máy)"
+        incident = trace.report_incident("UNEXPECTED_ERROR")
+    assert incident.intake_owner == ""  # nobody is invented
+    assert trace.intake_display(incident.intake_owner) == trace.INTAKE_NOT_CONFIGURED
+    assert "chưa cấu hình đầu mối" in trace.INTAKE_NOT_CONFIGURED
 
 
 def test_same_defect_gets_the_same_fingerprint_and_a_different_one_does_not():

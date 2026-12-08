@@ -80,3 +80,47 @@ def outbox_state_counts():
     return {
         row["state"]: row["n"] for row in OutboxMessage.objects.values("state").annotate(n=Count("id"))
     }
+
+
+def find_nodes_by_id_prefix(hex_prefix):
+    """Registered Nodes whose id starts with `hex_prefix` (the origin part
+    of an operations code). One entry per Node id, with the display name
+    and state of its most recent registration. Central only has rows."""
+    from .models import NodeRegistration
+
+    hex_prefix = hex_prefix.lower()
+    found = {}
+    for row in NodeRegistration.objects.order_by("id"):
+        if row.node_id.hex.startswith(hex_prefix):
+            found[row.node_id] = {"node_id": row.node_id, "display_name": row.display_name, "state": row.state}
+    return list(found.values())
+
+
+def describe_node(node_id):
+    """Display name and state of one registered Node, or None."""
+    from .models import NodeRegistration
+
+    row = NodeRegistration.objects.filter(node_id=node_id).order_by("-id").first()
+    if row is None:
+        return None
+    return {"node_id": row.node_id, "display_name": row.display_name, "state": row.state}
+
+
+def last_received_from_node(node_id):
+    """When this instance last stored any event from that Node, or None."""
+    from django.db.models import Max
+
+    return InboxMessage.objects.filter(source_node__node_id=node_id).aggregate(at=Max("received_at"))["at"]
+
+
+def dead_letter_event_ids(event_types, *, failure_categories):
+    """Event ids of dead-lettered Outbox events of the given types whose
+    last failure was one of `failure_categories` -- for a module that
+    re-arms ITS OWN event types (see linuxlab.ops.reports)."""
+    return list(
+        OutboxMessage.objects.filter(
+            state="dead_letter",
+            event_type__in=list(event_types),
+            last_failure_category__in=list(failure_categories),
+        ).values_list("event_id", flat=True)
+    )
