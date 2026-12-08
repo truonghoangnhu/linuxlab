@@ -5,6 +5,7 @@ import json
 import uuid
 
 import pytest
+from django.db import OperationalError
 from django.test import Client
 from django.utils import timezone
 
@@ -74,6 +75,23 @@ def test_each_time_central_is_handed_an_event_is_counted_but_stored_once(central
     assert receipt.origin_profile == "central"
     boundary = OperationRecord.objects.filter(step="request.completed").first()
     assert (boundary.action, boundary.object_count) == ("sync", 1)
+
+
+def test_ops_materialization_failure_preserves_learning_ack(central, monkeypatch, caplog):
+    envelope = _envelope(central.node_id)
+
+    def fail_processing(*args, **kwargs):
+        raise OperationalError("synthetic ops Inbox query failure")
+
+    monkeypatch.setattr("linuxlab.ops.sync_bridge.process_received_events", fail_processing)
+    response = _post(central, [envelope])
+
+    assert InboxMessage.objects.filter(event_id=envelope.event_id).exists()
+    assert response.status_code == 200
+    assert response.json()["results"][0]["status"] == "accepted"
+    assert _post(central, [envelope]).json()["results"][0]["status"] == "duplicate"
+    assert any(record.name == "linuxlab.ops.fallback" for record in caplog.records)
+    assert "synthetic ops Inbox query failure" not in caplog.text
 
 
 def test_a_rejection_that_points_at_a_defect_files_an_incident_on_central(central):

@@ -203,7 +203,12 @@ class SyncEventsView(View):
             return JsonResponse({"detail": "malformed event envelope"}, status=400)
 
         acks = [ingest_event(node, envelope) for envelope in envelopes]
-        _trace_receipts(node, acks)
+        try:
+            _trace_receipts(node, acks)
+        except Exception as exc:  # noqa: BLE001 -- best-effort ops work cannot change the ACK
+            trace.fallback_logger.error(
+                "SYNC_RECEIPT_TRACE_FAILED node_id=%s error=%s", node.node_id, type(exc).__name__
+            )
 
         return JsonResponse({"results": [_ack_to_dict(ack) for ack in acks]}, status=200)
 

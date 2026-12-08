@@ -294,7 +294,7 @@ trách và đúng một GitHub Issue chính** của repo `truonghoangnhu/linuxla
 | Đổi người phụ trách (lịch sử được giữ) | `ops_bug assign BUG-… --owner <người mới>` |
 | Chuyển trạng thái | `ops_bug status BUG-… <trạng thái> [--root-cause …] [--fix …] [--test …] [--deployed …]` |
 | Mở lại; gắn thêm sự cố; tách sự cố gom nhầm; gộp hai hồ sơ | `ops_bug reopen`, `link`, `split`, `merge` |
-| Hồ sơ của phiên bản cũ thiếu Issue | `ops_bug reconcile`, rồi `ops_bug issue BUG-… --number <N>` |
+| Đối soát hồ sơ của phiên bản cũ | `ops_bug reconcile` hướng dẫn cách bổ sung từng trường còn thiếu. Dùng `ops_bug assign` nếu thiếu người phụ trách và `ops_bug issue` nếu thiếu Issue. |
 
 `ops_bug confirm` hỏi GitHub (chỉ gửi số Issue) xem `<N>` có phải một Issue
 **đang mở** của đúng repo không. Số của pull request, số không tồn tại, Issue

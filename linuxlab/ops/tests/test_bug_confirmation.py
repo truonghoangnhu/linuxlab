@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import pytest
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import IntegrityError, close_old_connections, connection, connections, transaction
 from django.db.migrations.executor import MigrationExecutor
 
@@ -73,6 +74,39 @@ def test_confirmation_records_one_owner_and_one_verified_issue_together(_central
     assert _central.asked == [101]
     assert Incident.objects.get().status == "bug_confirmed"
     assert [entry.event for entry in bug.history.all()] == ["drafted", "confirmed"]
+
+
+def test_cli_triage_cannot_confirm_an_incident_linked_to_a_draft(_central):
+    draft = _draft()
+    incident = draft.incidents.get()
+    triage_args = ("ops_bug", "triage", incident.code, "--status", "bug_confirmed")
+
+    with pytest.raises(CommandError):
+        call_command(*triage_args, stdout=StringIO())
+
+    incident.refresh_from_db()
+    draft.refresh_from_db()
+    assert incident.status == "investigating"
+    assert (draft.status, draft.github_issue) == ("draft", None)
+    assert _central.asked == []
+
+    bugs.confirm_bug(draft, 101, actor="tester")
+    call_command(*triage_args, stdout=StringIO())
+    incident.refresh_from_db()
+    assert incident.status == "bug_confirmed"
+
+
+def test_triage_checks_the_current_bug_link_before_confirming_an_incident(_central):
+    bug = bugs.confirm_bug(_draft(), 101, actor="tester")
+    stale_incident = bug.incidents.select_related("bug").get()
+    current_incident = bug.incidents.get()
+    bugs.split_incident(current_incident, actor="other-operator", reason="wrong grouping")
+
+    with pytest.raises(bugs.BugError):
+        bugs.triage_incident(stale_incident, actor="tester", status="bug_confirmed")
+
+    current_incident.refresh_from_db()
+    assert (current_incident.bug_id, current_incident.status) == (None, "investigating")
 
 
 def test_a_bug_without_an_owner_is_refused_by_the_service_and_by_the_database():
@@ -338,6 +372,33 @@ def test_legacy_records_are_listed_and_reconciled_with_a_real_issue_only(_centra
     out = StringIO()
     call_command("ops_bug", "reconcile", stdout=out)
     assert "Không có hồ sơ bug đã xác nhận nào thiếu" in out.getvalue()
+
+
+@pytest.mark.parametrize("issue_number", [41, None])
+def test_assign_reconciles_a_legacy_bug_once_it_has_both_owner_and_issue(_central, issue_number):
+    bug_id = uuid.UUID("aaaa0001-0000-4000-8000-000000000000")
+    legacy = BugRecord.objects.create(
+        bug_id=bug_id,
+        code=trace.bug_code(bug_id),
+        title="old confirmed",
+        owner="",
+        github_issue=issue_number,
+        status="confirmed",
+        legacy_missing_issue=True,
+    )
+
+    output = StringIO()
+    call_command("ops_bug", "reconcile", stdout=output)
+    assert f"ops_bug assign {legacy.code}" in output.getvalue()
+    assert (f"ops_bug issue {legacy.code}" in output.getvalue()) is (issue_number is None)
+
+    call_command("ops_bug", "assign", legacy.code, "--owner", "maintainer-a", stdout=StringIO())
+
+    legacy.refresh_from_db()
+    assert (legacy.owner, legacy.github_issue) == ("maintainer-a", issue_number)
+    assert legacy.legacy_missing_issue is (issue_number is None)
+    assert bugs.reconcile_list() == ([legacy] if issue_number is None else [])
+    assert _central.asked == []
 
 
 # --- the real verifier's rule, with recorded answers (no network) ------------------

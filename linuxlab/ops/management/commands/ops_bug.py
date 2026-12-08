@@ -17,7 +17,7 @@ Bug register -- Central only:
     manage.py ops_bug link BUG-… INC-… [--adopt-signature]
     manage.py ops_bug split INC-… --reason TEXT [--release-signature]
     manage.py ops_bug merge BUG-A BUG-B --reason TEXT       (A into B)
-    manage.py ops_bug reconcile                     records of an earlier version that lack an Issue
+    manage.py ops_bug reconcile                     records of an earlier version that need an owner or Issue
     manage.py ops_bug issue BUG-… --number N        attach the real Issue to such a record
 
 A record is a confirmed bug only together with one owner and one open
@@ -178,19 +178,22 @@ class Command(BaseCommand):
             if not pending:
                 write("Không có hồ sơ bug đã xác nhận nào thiếu người phụ trách hoặc GitHub Issue.")
             for bug in pending:
+                needs_owner = not bug.owner.strip()
+                needs_issue = bug.github_issue is None
                 missing = []
-                if bug.github_issue is None:
+                if needs_issue:
                     missing.append("thiếu GitHub Issue")
-                if not bug.owner.strip():
+                if needs_owner:
                     missing.append("thiếu người phụ trách")
                 write(
                     f"{bug.code}  {bug.status:<18} phụ trách {bug.owner or '-':<16} "
                     f"{', '.join(missing) or 'đã đủ, còn cờ phiên bản cũ'}  {bug.title}"
                 )
-            if pending:
-                write("")
-                write("Với mỗi hồ sơ: tạo Issue thật từ `ops_bug issue-body <BUG>`, rồi")
-                write("  manage.py ops_bug issue <BUG> --number <N>")
+                if needs_owner or not needs_issue:
+                    write(f"  manage.py ops_bug assign {bug.code} --owner <người phụ trách>")
+                if needs_issue:
+                    write(f"  Tạo Issue từ `ops_bug issue-body {bug.code}`, rồi gắn số Issue.")
+                    write(f"  manage.py ops_bug issue {bug.code} --number <N>")
         elif action == "show":
             trace.annotate(action="read", object_type="bug")
             self._show(self._bug(options["bug"]))
@@ -265,7 +268,8 @@ class Command(BaseCommand):
         write(f"  Đang phụ trách:      {bug.owner or 'CHƯA CÓ'}")
         state = bug.status + (" — BẢN NHÁP, chưa phải bug đã xác nhận" if bug.status == BugRecord.Status.DRAFT else "")
         if bug.legacy_missing_issue:
-            state += " — hồ sơ của phiên bản cũ, CHƯA CÓ GitHub Issue (xem `ops_bug reconcile`)"
+            missing_issue = ", CHƯA CÓ GitHub Issue" if bug.github_issue is None else ""
+            state += f" — hồ sơ của phiên bản cũ{missing_issue} (xem `ops_bug reconcile`)"
         write(f"  Trạng thái:          {state}" + (f" (đã mở lại {bug.reopened_count} lần)" if bug.reopened_count else ""))
         if bug.merged_into_id:
             write(f"  Đã gộp vào:          {bug.merged_into.code}")

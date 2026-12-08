@@ -159,9 +159,8 @@ class BugRecord(models.Model):
     github_issue = models.PositiveIntegerField(null=True, blank=True, unique=True)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
     owner = models.CharField(max_length=100)
-    # Set ONLY by migration 0002 for records an earlier version confirmed
-    # without an Issue. No service ever sets it; attaching the real Issue
-    # clears it for good. `manage.py ops_bug reconcile` lists these.
+    # Set by migration 0002 for older confirmed records lacking an owner or
+    # Issue. Cleared when reconciliation gives the record both.
     legacy_missing_issue = models.BooleanField(default=False)
     affected_feature = models.CharField(max_length=160, blank=True, default="")
     root_cause = models.TextField(blank=True, default="")

@@ -18,9 +18,9 @@ project's repository:
   Issue (check constraint), and one Issue for two bugs (unique column) --
   so the rule also holds for concurrent operators and for any code path
   that forgets it;
-* records an earlier version confirmed without an Issue are kept as they
-  are, flagged `legacy_missing_issue`, and listed by reconcile_list() until
-  the Owner attaches the real Issue. No number is ever invented.
+* existing records from an earlier version that lack an owner or Issue
+  are flagged `legacy_missing_issue`. They stay in reconcile_list() until
+  they have both an owner and a main Issue.
 
 Lifecycle, with what each step must state:
 
@@ -134,6 +134,8 @@ def _link(bug, incident):
 def triage_incident(incident, *, actor, status=None, intake_owner=None, cause=None, assigned_to=None):
     """Receive and classify an incident and hand it to a person. Works on
     every instance and needs nothing outside LinuxLab."""
+    # The incident may have been linked or split since the caller fetched it.
+    incident.refresh_from_db(from_queryset=Incident.objects.select_for_update())
     changes = []
     if assigned_to is not None:
         incident.assigned_to = _clean(assigned_to, "assignee", 100)
@@ -141,8 +143,10 @@ def triage_incident(incident, *, actor, status=None, intake_owner=None, cause=No
     if status is not None:
         if status not in Incident.Status.values:
             raise BugError(f"unknown incident status: {status}")
-        if status == Incident.Status.BUG_CONFIRMED and incident.bug_id is None:
-            raise BugError("link the incident to a bug instead of setting bug_confirmed by hand")
+        if status == Incident.Status.BUG_CONFIRMED and (
+            incident.bug_id is None or incident.bug.status not in _CONFIRMED
+        ):
+            raise BugError("the incident must be linked to a confirmed bug before setting bug_confirmed")
         incident.status = status
         changes.append(f"status={status}")
     if intake_owner is not None:
@@ -327,7 +331,9 @@ def assign_owner(bug, owner, *, actor):
     bug = BugRecord.objects.select_for_update().get(pk=bug.pk)
     previous = bug.owner
     bug.owner = _clean(owner, "owner", 100)
-    bug.save(update_fields=["owner", "updated_at"])
+    if bug.github_issue is not None:
+        bug.legacy_missing_issue = False
+    bug.save(update_fields=["owner", "legacy_missing_issue", "updated_at"])
     _history(bug, actor, "assigned", f"{previous} -> {bug.owner}")
     _audit("bug.assigned", object_type="bug", object_id=bug.code, actor=actor, reason=f"{previous} -> {bug.owner}")
     return bug
