@@ -8,6 +8,7 @@ Inbox path carries. The same flow was also run on two separate databases
 (operator guide, section 4).
 """
 
+import uuid
 from datetime import timedelta
 from io import StringIO
 
@@ -17,13 +18,13 @@ from django.db import models
 from django.test import Client
 from django.utils import timezone
 
-from linuxlab.ops import trace
+from linuxlab.ops import reports, trace
 from linuxlab.ops.middleware import OPERATION_CODE_HEADER, OPERATION_HEADER
-from linuxlab.ops.models import Incident, NodeOperationReport, OperationRecord
+from linuxlab.ops.models import Incident, NodeOperationReport, OperationDigest, OperationRecord
 from linuxlab.sync.authentication import issue_node_registration
 from linuxlab.sync.configuration import load_sync_configuration
 from linuxlab.sync.management.commands.sync_events import flush_cycle
-from linuxlab.sync.models import InboxMessage, OutboxMessage
+from linuxlab.sync.models import InboxMessage, OutboxMessage, _insert_immutable_row
 from linuxlab.sync.outbox import requeue_outbox_message
 
 from ._world import NODE_ID, NODE_SETTINGS, HttpBridgeTransport, start_attempt, submit
@@ -181,6 +182,56 @@ def test_a_dead_lettered_result_is_reported_without_a_loop_and_without_manual_re
     assert NodeOperationReport.objects.count() == 1
 
 
+def test_new_report_is_prepared_behind_a_full_batch_of_unresolved_results(node, settings):
+    _as_node(settings)
+    now = timezone.now()
+    old = []
+    for _ in range(500):
+        event_id = uuid.uuid4()
+        _insert_immutable_row(
+            OutboxMessage,
+            event_id=event_id,
+            event_type="activity.completed",
+            schema_version=1,
+            source_node_id=NODE_ID,
+            occurred_at=now,
+            aggregate_type="attempt",
+            aggregate_public_id=uuid.uuid4(),
+            payload={},
+            state="dead_letter",
+        )
+        operation_id = uuid.uuid4()
+        old.append(
+            OperationDigest(
+                operation_id=operation_id,
+                code=trace.operation_code(operation_id),
+                occurred_at=now,
+                actor_kind="learner",
+                component="learning",
+                entry_point="submit",
+                action="create",
+                last_step="result.saved",
+                outcome="success",
+                software_version="synthetic",
+                related_event_id=event_id,
+                revision=1,
+                acknowledged_revision=1,
+                reported_state="dead_letter",
+            )
+        )
+    OperationDigest.objects.bulk_create(old)
+    code, _ = _submit_and_get_code(node)
+
+    reports.prepare_cycle()
+    reports.prepare_cycle()
+
+    new_digest = OperationDigest.objects.get(code=code)
+    assert new_digest.report_event_id is not None
+    report = OutboxMessage.objects.get(event_id=new_digest.report_event_id)
+    assert report.payload["code"] == code
+    assert OutboxMessage.objects.filter(event_type="activity.completed", state="dead_letter").count() == 500
+
+
 def test_a_lost_acknowledgement_and_resends_give_the_same_lookup_result(node, settings, credential):
     code, _response = _submit_and_get_code(node)
     # Send 1 (the result) and send 3 (this Node's report) both reach Central,
@@ -302,6 +353,18 @@ def test_an_incident_code_leads_central_to_the_node_before_and_to_the_incident_a
 def test_central_says_only_what_it_knows_about_codes_it_cannot_place(settings, code, expected):
     _as_central(settings)
     assert expected in _lookup(code)
+
+
+def test_central_does_not_infer_an_operation_from_a_registered_node_prefix(settings):
+    _as_central(settings)
+    issue_node_registration(NODE_NAME, node_id=NODE_ID)
+    code = trace.operation_code(uuid.uuid4(), origin=NODE_ID.hex[:8].upper())
+
+    answer = _lookup(code)
+
+    assert f"Node nguồn (theo mã): {NODE_NAME} — {NODE_ID}" in answer
+    assert f"{code}: máy này (Central) không giữ bản ghi nào cho mã này" in answer
+    assert "Central chưa thể xác nhận việc đã xảy ra hay lý do chưa có dữ liệu" in answer
 
 
 def test_the_admin_lookup_gives_the_same_answer_and_is_closed_to_the_unpermitted(node, settings, credential):

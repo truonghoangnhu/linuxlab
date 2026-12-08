@@ -512,13 +512,10 @@ def issue_body(bug) -> str:
         }
     )
     lines = [
-        f"### {bug.title}",
+        "### LinuxLab defect",
         "",
         f"- LinuxLab bug record: `{bug.code}`",
-        f"- Affected feature: {bug.affected_feature}",
         f"- Occurrences: {bug.occurrence_count} on {bug.affected_node_count} Node(s)",
-        f"- First seen: {bug.first_seen_at:%Y-%m-%d}" if bug.first_seen_at else "- First seen: -",
-        f"- Last seen: {bug.last_seen_at:%Y-%m-%d}" if bug.last_seen_at else "- Last seen: -",
         f"- Affected versions: {', '.join(bug.affected_versions) or '-'}",
         "",
         "| Error code | Component | Entry point | Exception type |",

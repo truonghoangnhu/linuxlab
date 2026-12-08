@@ -123,7 +123,10 @@ def note_required_step(context, record) -> None:
     if record.related_event_id:
         digest.related_event_id = record.related_event_id
     digest.closed = False
-    digest.save()
+    digest.save(update_fields=[
+        "last_step", "outcome", "error_code", "actor_kind", "actor_id",
+        "object_type", "object_id", "related_event_id", "closed",
+    ])  # fmt: skip
 
 
 def note_incident(context, incident) -> None:
@@ -141,7 +144,10 @@ def note_incident(context, incident) -> None:
     if incident.object_type:
         digest.object_type, digest.object_id = incident.object_type, incident.object_id
     digest.closed = False
-    digest.save()
+    digest.save(update_fields=[
+        "last_step", "outcome", "error_code", "incident_code", "actor_kind",
+        "actor_id", "object_type", "object_id", "closed",
+    ])  # fmt: skip
 
 
 def delivery_of(related_event_id):
@@ -211,9 +217,14 @@ def prepare_cycle() -> dict:
     if not (_is_reporting_node() and getattr(settings, "LINUXLAB_CAN_RUN_SYNC_WORKER", False)):
         return summary
     summary["rearmed"] = rearm_own_dead_letters()
-    for digest in OperationDigest.objects.filter(closed=False).order_by("id")[:_MAX_DIGESTS_PER_CYCLE]:
+    # Keep unresolved results observable while letting the next batch check newer digests.
+    open_digests = OperationDigest.objects.filter(closed=False)
+    digest_ids = open_digests.order_by("last_checked_at", "id").values_list("id", flat=True)
+    for digest_id in digest_ids[:_MAX_DIGESTS_PER_CYCLE]:
         with transaction.atomic():
-            digest = OperationDigest.objects.select_for_update().get(pk=digest.pk)
+            digest = open_digests.select_for_update().filter(pk=digest_id).first()
+            if digest is None:
+                continue
             if digest.report_event_id is not None and digest.acknowledged_revision < digest.revision:
                 report = describe_outbox_event(digest.report_event_id)
                 if report is not None and report["state"] == "delivered":
@@ -242,7 +253,11 @@ def prepare_cycle() -> dict:
             elif digest.acknowledged_revision == digest.revision and state in _FINAL:
                 digest.closed = True
                 summary["closed"] += 1
-            digest.save()
+            digest.last_checked_at = timezone.now()
+            digest.save(update_fields=[
+                "acknowledged_revision", "revision", "reported_state", "report_event_id",
+                "closed", "last_checked_at",
+            ])  # fmt: skip
     return summary
 
 

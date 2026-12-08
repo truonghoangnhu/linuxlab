@@ -16,6 +16,7 @@ import uuid
 from typing import ClassVar
 
 from django.db import models
+from django.utils import timezone
 
 
 class AppendOnlyError(RuntimeError):
@@ -320,11 +321,16 @@ class OperationDigest(models.Model):
     report_event_id = models.UUIDField(null=True, blank=True)
     acknowledged_revision = models.PositiveIntegerField(default=0)
     closed = models.BooleanField(default=False)
+    last_checked_at = models.DateTimeField(default=timezone.now, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         indexes: ClassVar[list[models.Index]] = [
-            models.Index(fields=["closed"], name="ops_digest_closed_idx"),
+            models.Index(
+                fields=["last_checked_at", "id"],
+                condition=models.Q(closed=False),
+                name="ops_digest_open_checked_idx",
+            ),
         ]
 
 

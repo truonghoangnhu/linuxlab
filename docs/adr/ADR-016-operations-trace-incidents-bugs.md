@@ -84,7 +84,7 @@ A `BugRecord` starts as a **draft**: an owner, the grouped incidents, no Issue n
 - Incidents group under a bug by fingerprint; maintainers can link, split and merge. A confirmed record is never merged *into* a draft. A recurrence after `deployed_verified` or `closed` reopens the same record with the same owner and Issue.
 - **Records of the earlier version.** Migration `0002` keeps any bug that version confirmed without an Issue exactly as it is — same status, owner and history, no invented number — and flags it `legacy_missing_issue`. `ops_bug reconcile` lists such records; `ops_bug issue BUG-… --number N` attaches the verified real Issue and clears the flag for good.
 
-Bug records are kept on Central only. The repository is public: only `ops_bug issue-body` output — codes, components, versions, counts — goes to GitHub.
+Bug records are kept on Central only. The repository is public. The output of `ops_bug issue-body` includes codes, technical classifications, versions and counts. The operator's internal title and affected-feature text stay in the bug register.
 
 ### 6. Node → Central
 
@@ -102,6 +102,8 @@ The worker sends ops events in **a pass of their own**, after the business event
 Resends and lost acknowledgements are harmless: Central upserts by operation id, a late lower revision changes nothing, and mere delivery does not trigger a new report — so the same code gives the same lookup result however often things were resent.
 
 "The Node saved it" and "Central confirmed it" are separate, separately visible facts.
+
+The worker checks open digests in batches ordered by when they were last checked. A backlog of results requiring manual requeue can stay open while later operations still get reported.
 
 ### 7. First flow, then the rest
 

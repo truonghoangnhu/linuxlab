@@ -155,10 +155,7 @@ def _render_nothing_held(picture) -> list[str]:
                 f"  Central CHƯA NHẬN dữ liệu về mã này từ Node. Lần gần nhất Central nhận dữ liệu "
                 f"từ Node này: {when(last)}."
             )
-        lines.append(
-            "  Nghĩa là: việc đã xảy ra tại Node nhưng Node chưa gửi được (mất mạng, đồng bộ tắt, "
-            "hoặc tiến trình đồng bộ chưa chạy). Central không biết gì thêm."
-        )
+        lines.append("  Central chưa thể xác nhận việc đã xảy ra hay lý do chưa có dữ liệu.")
         lines.append(f"  Tra tại chỗ: trên Node đó chạy `manage.py ops_lookup {reference}`.")
         known = origin.known_intake.get(node_id)
         if known is not None:

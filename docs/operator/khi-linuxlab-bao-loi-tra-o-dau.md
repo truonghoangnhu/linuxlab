@@ -63,7 +63,7 @@ Central trả lời một trong ba kiểu, và chỉ nói điều nó thực s�
    cuối đã biết, kết quả, đầu mối tiếp nhận tại Node và **tình trạng kết quả**.
 2. **Chưa nhận gì về mã này** — in Node nguồn đọc từ mã, lần gần nhất Central
    nhận dữ liệu từ Node đó, nơi tra tại chỗ, và đầu mối của Node nếu Central
-   từng được báo.
+   từng được báo. Tiền tố Node chưa đủ để xác nhận tác vụ đã xảy ra.
 3. **Không xác định được Node** (mã dạng cũ, mã `L`, hoặc không có Node đăng
    ký nào khớp) — in cách tìm bằng thông tin bổ sung.
 
@@ -88,7 +88,8 @@ không có tên. Muốn biết mã giả đó là em nào, đối chiếu với 
 
 Chạy ngày 08/12/2026 trên máy phát triển: một Node và một Central là hai dịch
 vụ riêng với **hai cơ sở dữ liệu riêng**, dữ liệu giả (tên trường, tên người,
-số điện thoại đều là giả). Kết quả in nguyên văn; chỗ `…` là phần lược bớt.
+số điện thoại đều là giả). Mẫu ở bước 1 dùng câu thông báo hiện tại của Central.
+Chỗ `…` là phần lược bớt.
 
 **Tình huống.** Internet của trường đang mất. Một học sinh nộp quiz; trang
 hiện `Mã tác vụ: OP-88E38E08-4907-73CC-856E`. Giáo viên nhắn cho người trực
@@ -101,7 +102,7 @@ $ manage.py ops_lookup OP-88E38E08-4907-73CC-856E
 == OP-88E38E08-4907-73CC-856E: máy này (Central) không giữ bản ghi nào cho mã này ==
   Node nguồn (theo mã): Trường THPT Thử Nghiệm - phòng máy B2 — 88e38e08-d6f9-45bb-bb70-95754766e216 (đăng ký: active)
   Central CHƯA NHẬN dữ liệu nào từ Node này (chưa từng nhận gì).
-  Nghĩa là: việc đã xảy ra tại Node nhưng Node chưa gửi được (mất mạng, đồng bộ tắt, hoặc tiến trình đồng bộ chưa chạy). Central không biết gì thêm.
+  Central chưa thể xác nhận việc đã xảy ra hay lý do chưa có dữ liệu.
   Tra tại chỗ: trên Node đó chạy `manage.py ops_lookup OP-88E38E08-4907-73CC-856E`.
   Đầu mối tiếp nhận tại Node: Central chưa biết (Node chưa gửi báo cáo nào có đầu mối).
 -- Đầu mối tiếp nhận của máy này (Central): Trực vận hành Central (giả) - 0000 000 000
@@ -329,8 +330,10 @@ Vòng đời: `draft → confirmed → in_progress → fixed_in_code → deploye
   đó**, giữ người phụ trách, Issue và lịch sử; lịch sử nhắc mở lại Issue.
 
 **GitHub là công khai.** Chỉ dán lên Issue nội dung do `ops_bug issue-body`
-in ra (mã lỗi, thành phần, phiên bản, số lần). Không dán mã Node, mã tác vụ,
-mã sự cố, tên trường, tên người hay ghi chú phân loại.
+in ra (mã lỗi, thành phần, phiên bản, số lần) và đặt một tiêu đề kỹ thuật
+ngắn. Tiêu đề nội bộ và tên chức năng nhập lúc lập hồ sơ chỉ hiện trong sổ
+bug. Giữ mã Node, mã tác vụ, mã sự cố, tên trường, tên người và ghi chú
+phân loại trong LinuxLab.
 
 ## 7. Khi màn hình báo lỗi
 

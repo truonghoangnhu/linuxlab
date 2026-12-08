@@ -1,8 +1,10 @@
 """The bug register: one defect, one record, one Issue, one owner, a history."""
 
 import uuid
+from io import StringIO
 
 import pytest
+from django.core.management import call_command
 from django.db import IntegrityError, transaction
 
 from linuxlab.ops import bugs, trace
@@ -190,3 +192,20 @@ def test_the_text_for_the_public_issue_carries_no_school_or_person_identity(sett
     assert bug.code in body and "UNEXPECTED_ERROR" in body and "builtins.RuntimeError" in body
     for private in (str(node), incident.code, str(incident.operation_id), "room B2", "Lan"):
         assert private not in body
+
+
+def test_public_issue_body_keeps_operator_title_and_feature_internal(settings):
+    title = "Submit failed at Synthetic School"
+    feature = "Room Synthetic B2"
+    bug = _open(_occurrence(settings=settings), title=title, affected_feature=feature)
+
+    output = StringIO()
+    call_command("ops_bug", "issue-body", bug.code, stdout=output)
+    body = output.getvalue()
+
+    assert bug.code in body
+    assert "UNEXPECTED_ERROR" in body
+    assert title not in body
+    assert feature not in body
+    bug.refresh_from_db()
+    assert (bug.title, bug.affected_feature) == (title, feature)
