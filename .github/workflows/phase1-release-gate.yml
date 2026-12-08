@@ -1,8 +1,8 @@
 name: phase1-release-gate
 run-name: Phase 1 RELEASE gate for ${{ inputs.candidate_sha }}
 
-# Manual operation only (ADR-015 section 4). Dispatch this workflow from the
-# branch whose tip is the release candidate (normally main) and pass that
+# Manual operation only (ADR-015 section 4). Dispatch this workflow from
+# main, whose tip is the release candidate, and pass that
 # commit's full 40-character SHA as candidate_sha. The run continues only if
 # candidate_sha == github.sha == the checked-out HEAD, and the evidence's own
 # run.git_sha is checked against the same value afterwards.
@@ -67,6 +67,14 @@ jobs:
           fi
           echo "candidate_sha: ${CANDIDATE_SHA}"
           echo "GITHUB_SHA:    ${GITHUB_SHA}"
+          echo "GITHUB_REF:    ${GITHUB_REF}"
+          # Owner decision 04/12/2026: dispatch from main only. The
+          # Environment's branch policy enforces the same; this keeps the
+          # rule in the file in case that setting is ever changed.
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::RELEASE runs only when dispatched from main (got ${GITHUB_REF})"
+            exit 1
+          fi
           if [ "${CANDIDATE_SHA}" != "${GITHUB_SHA}" ]; then
             echo "::error::candidate_sha (${CANDIDATE_SHA}) is not the dispatched commit (${GITHUB_SHA})"
             exit 1
