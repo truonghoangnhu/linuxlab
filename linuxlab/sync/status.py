@@ -124,3 +124,25 @@ def dead_letter_event_ids(event_types, *, failure_categories):
             last_failure_category__in=list(failure_categories),
         ).values_list("event_id", flat=True)
     )
+
+
+def unprocessed_inbox_events(event_type, *, aggregate_id_range, source_node_id):
+    """Inbox events of one type from one Node, about an aggregate whose
+    public id falls in `aggregate_id_range` (low, high), that Central
+    accepted but has not processed successfully yet (RECEIVED or FAILED),
+    oldest first. Lets the module that owns the event type say "received,
+    not processed yet" instead of "not received" (GitHub Issue #6). Same
+    fields as describe_inbox_event(); never the payload or the error."""
+    low, high = aggregate_id_range
+    rows = (
+        InboxMessage.objects.select_related("source_node")
+        .filter(
+            event_type=event_type,
+            source_node__node_id=source_node_id,
+            aggregate_public_id__gte=low,
+            aggregate_public_id__lte=high,
+        )
+        .exclude(processing_state="processed")
+        .order_by("received_at", "id")
+    )
+    return [_inbox(row) for row in rows]

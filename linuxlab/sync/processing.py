@@ -36,8 +36,10 @@ def process_inbox_event(inbox_message, processor, now=None):
     """Run `processor` against `inbox_message`, then write exactly the
     processing-metadata outcome -- RECEIVED -> PROCESSED on success,
     RECEIVED -> FAILED on any exception. Returns the resulting
-    processing_state. The Inbox event envelope itself is never touched
-    here (only linuxlab.sync.ingestion's insert can set those fields)."""
+    processing_state. A FAILED message given to it again (see
+    process_received_events' `retry_failed`) moves the same way. The
+    Inbox event envelope itself is never touched here (only
+    linuxlab.sync.ingestion's insert can set those fields)."""
     now = now or timezone.now()
     try:
         processor.process(inbox_message)
@@ -56,11 +58,12 @@ def process_inbox_event(inbox_message, processor, now=None):
         inbox_message,
         processing_state=INBOX_PROCESSED,
         processed_at=now,
+        processing_error="",
     )
     return INBOX_PROCESSED
 
 
-def process_received_events(event_type, processor, *, limit=500):
+def process_received_events(event_type, processor, *, limit=500, retry_failed=False):
     """Run `processor` over the accepted-but-unprocessed (RECEIVED) Inbox
     messages of exactly one `event_type`, oldest first, through
     process_inbox_event() above. Returns how many were attempted.
@@ -69,9 +72,23 @@ def process_received_events(event_type, processor, *, limit=500):
     consume its own accepted events on Central (ADR-016 section 6) without
     reading InboxMessage itself. Calling it again is harmless: a message
     leaves RECEIVED the first time it is processed, whatever the outcome.
+
+    `retry_failed=True` also runs the processor again over that type's
+    FAILED messages -- those that failed on an EARLIER call, before the
+    RECEIVED ones, so a message is never tried twice in one call -- with a
+    limit of their own so that a backlog of failures never starves new
+    events. Only an owner
+    whose processor is idempotent per event may ask for it: the Node was
+    already ACKed and will not resend, so a processing failure caused by a
+    transient error is otherwise never recovered (GitHub Issue #6).
     """
+    attempted = _process_in_state(event_type, processor, INBOX_FAILED, limit) if retry_failed else 0
+    return attempted + _process_in_state(event_type, processor, INBOX_RECEIVED, limit)
+
+
+def _process_in_state(event_type, processor, processing_state, limit):
     messages = list(
-        InboxMessage.objects.filter(event_type=event_type, processing_state=INBOX_RECEIVED)
+        InboxMessage.objects.filter(event_type=event_type, processing_state=processing_state)
         .select_related("source_node")
         .order_by("id")[:limit]
     )

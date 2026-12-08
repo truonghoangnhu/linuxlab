@@ -30,6 +30,7 @@ from linuxlab.sync.status import (
     events_for_aggregate,
     find_nodes_by_id_prefix,
     last_received_from_node,
+    unprocessed_inbox_events,
 )
 
 from . import trace
@@ -318,6 +319,14 @@ class Origin:
     nodes: list = field(default_factory=list)  # registered Nodes matching the code's origin
     last_received: dict = field(default_factory=dict)  # node_id -> when Central last heard from it
     known_intake: dict = field(default_factory=dict)  # node_id -> (contact, as of)
+    # node_id -> Inbox events about this code that Central accepted but has
+    # not processed successfully yet (received / failed), oldest first
+    unprocessed: dict = field(default_factory=dict)
+
+
+# Which of the Node's own reports carries a code of each kind, and so where
+# Central may already hold it unprocessed.
+_REPORT_EVENT_TYPE = {"operation": "ops.operation.reported", "incident": "ops.incident.recorded"}
 
 
 def describe_origin(code: Code) -> Origin:
@@ -329,6 +338,11 @@ def describe_origin(code: Code) -> Origin:
     for node in origin.nodes:
         node_id = node["node_id"]
         origin.last_received[node_id] = last_received_from_node(node_id)
+        event_type = _REPORT_EVENT_TYPE.get(code.kind)
+        if event_type is not None:
+            origin.unprocessed[node_id] = unprocessed_inbox_events(
+                event_type, aggregate_id_range=_prefix_range(code.digits.lower()), source_node_id=node_id
+            )
         latest = (
             NodeOperationReport.objects.filter(node_id=node_id).exclude(intake_owner="").order_by("-reported_at").first()
         )

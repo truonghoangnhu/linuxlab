@@ -111,6 +111,12 @@ $ manage.py ops_lookup OP-88E38E08-4907-73CC-856E
 Người trực biết ngay: trường nào, Node nào, và rằng Central chưa có gì — không
 phải hỏi lại giáo viên “máy nào”.
 
+Nếu Central đã nhận báo cáo của Node về mã đó nhưng bước xử lý gặp lỗi tạm thời,
+dòng “CHƯA NHẬN” được thay bằng `Central ĐÃ NHẬN báo cáo của Node về mã này nhưng
+CHƯA XỬ LÝ XONG (nhận lúc …; trạng thái xử lý: failed)`. Node không cần gửi lại:
+Central tự xử lý lại báo cáo đó ở lần tra cứu hoặc lần nhận dữ liệu tiếp theo,
+và kết quả chỉ xuất hiện một lần (Issue #6).
+
 ### Bước 2 — tại Node đó (bằng chứng nằm ở đây)
 
 ```

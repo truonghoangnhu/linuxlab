@@ -109,3 +109,47 @@ def test_processing_does_not_mutate_learning_domain_models():
 
     assert Attempt.objects.count() == before_attempts
     assert Result.objects.count() == before_results
+
+
+def test_failed_messages_are_left_alone_unless_the_owner_asks_for_a_retry():
+    from linuxlab.sync.processing import process_received_events
+
+    row = _make_inbox_message(event_type="ops.operation.reported")
+    process_inbox_event(row, _FailingProcessor())
+    processor = _SucceedingProcessor()
+
+    assert process_received_events("ops.operation.reported", processor) == 0
+    assert InboxMessage.objects.get(pk=row.pk).processing_state == INBOX_FAILED
+
+    assert process_received_events("ops.operation.reported", processor, retry_failed=True) == 1
+    refreshed = InboxMessage.objects.get(pk=row.pk)
+    assert refreshed.processing_state == INBOX_PROCESSED
+    assert refreshed.processing_error == ""
+    assert refreshed.processed_at is not None
+    assert processor.seen == [row.pk]
+    # Processed now: a further retry does not run the processor again.
+    assert process_received_events("ops.operation.reported", processor, retry_failed=True) == 0
+
+
+def test_unprocessed_inbox_events_reports_received_and_failed_but_never_the_payload():
+    from linuxlab.sync.status import unprocessed_inbox_events
+
+    aggregate = uuid.UUID("abcdef01-2345-4000-8000-000000000001")
+    failed = _make_inbox_message(event_type="ops.operation.reported", aggregate_public_id=aggregate)
+    process_inbox_event(failed, _FailingProcessor())
+    node_id = failed.source_node.node_id
+    low = uuid.UUID("abcdef012345" + "0" * 20)
+    high = uuid.UUID("abcdef012345" + "f" * 20)
+
+    found = unprocessed_inbox_events(
+        "ops.operation.reported", aggregate_id_range=(low, high), source_node_id=node_id
+    )
+    assert [item["event_id"] for item in found] == [failed.event_id]
+    assert found[0]["processing_state"] == INBOX_FAILED
+    assert "payload" not in found[0]
+    assert "processing_error" not in found[0]
+
+    process_inbox_event(failed, _SucceedingProcessor())
+    assert unprocessed_inbox_events(
+        "ops.operation.reported", aggregate_id_range=(low, high), source_node_id=node_id
+    ) == []

@@ -208,7 +208,7 @@ class _IncidentProcessor:
 
 
 def materialize_received() -> int:
-    """Central: turn every not-yet-processed ops Inbox message into its
+    """Central: turn every not-yet-processed (or failed) ops Inbox message into its
     row -- an Incident per `ops.incident.recorded`, the latest
     NodeOperationReport per `ops.operation.reported`. Safe to call any
     number of times."""
@@ -216,9 +216,13 @@ def materialize_received() -> int:
         return 0
     from . import reports
 
-    return process_received_events(EVENT_TYPE, _IncidentProcessor()) + process_received_events(
-        reports.EVENT_TYPE, reports.ReportProcessor()
-    )
+    # Both processors are idempotent per event (one Incident per incident
+    # id; the highest report revision wins), so a message whose processing
+    # failed -- the Node already has its ACK and will not resend -- is
+    # simply tried again on the next call (GitHub Issue #6).
+    return process_received_events(
+        EVENT_TYPE, _IncidentProcessor(), retry_failed=True
+    ) + process_received_events(reports.EVENT_TYPE, reports.ReportProcessor(), retry_failed=True)
 
 
 materialize_received_incidents = materialize_received
