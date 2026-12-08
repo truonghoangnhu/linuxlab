@@ -13,6 +13,8 @@ import uuid
 
 from django.core.management.base import BaseCommand, CommandError
 
+from linuxlab.ops import trace
+from linuxlab.ops.commands import traced_command
 from linuxlab.sync.authentication import (
     NodeRegistrationError,
     issue_node_registration,
@@ -57,6 +59,11 @@ class Command(BaseCommand):
         revoke_parser = subparsers.add_parser("revoke", help="Immediately disable a Node.")
         revoke_parser.add_argument("node_id", type=uuid.UUID)
 
+        # ADR-016: a privileged credential change may state why; the text is
+        # kept in the operations trace, never the secret itself.
+        for sub_parser in (issue_parser, rotate_parser, revoke_parser):
+            sub_parser.add_argument("--reason", default="", help="Why (kept in the operations trace).")
+
     def _print_secret_once(self, credential):
         self.stdout.write(f"node_id: {credential.node_id}")
         self.stdout.write(f"secret: {credential.secret}")
@@ -64,7 +71,13 @@ class Command(BaseCommand):
             self.style.WARNING("Store this secret now -- it will not be shown again.")
         )
 
+    @traced_command(component="sync")
     def handle(self, *args, **options):
+        trace.annotate(
+            object_type="node_registration",
+            object_id=str(options.get("node_id") or ""),
+            reason=options.get("reason") or "",
+        )
         if not can_receive_sync_events():
             raise CommandError(
                 "Node credential provisioning is not enabled on this deployment profile"
@@ -79,6 +92,7 @@ class Command(BaseCommand):
                 )
             except NodeRegistrationError:
                 raise CommandError(_ISSUE_FAILED_MESSAGE) from None
+            trace.annotate(object_id=str(credential.node_id))
             self._print_secret_once(credential)
             return
 

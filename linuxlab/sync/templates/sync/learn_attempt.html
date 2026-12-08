@@ -34,6 +34,7 @@
     <button type="submit">Submit</button>
   </form>
   <p id="linuxlab-attempt-result"></p>
+  <p id="linuxlab-attempt-codes"></p>
 
   <script>
     document.getElementById("linuxlab-attempt-submit").addEventListener("submit", function (event) {
@@ -63,7 +64,21 @@
         },
         body: JSON.stringify({ responses: responses })
       })
-        .then(function (response) { return response.json(); })
+        .then(function (response) {
+          // ADR-016: show the codes a teacher can read out or photograph.
+          var codes = [];
+          var operation = response.headers.get("X-LinuxLab-Operation-Id");
+          var incident = response.headers.get("X-LinuxLab-Incident");
+          if (incident) {
+            codes.push("Mã sự cố: " + incident);
+          }
+          if (operation) {
+            var digits = operation.replace(/-/g, "").slice(0, 12).toUpperCase();
+            codes.push("Mã tác vụ: OP-" + digits.match(/.{4}/g).join("-"));
+          }
+          document.getElementById("linuxlab-attempt-codes").textContent = codes.join(" | ");
+          return response.json();
+        })
         .then(function (data) {
           document.getElementById("linuxlab-attempt-result").textContent = JSON.stringify(data);
         });

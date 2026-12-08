@@ -13,7 +13,13 @@ from typing import Protocol
 
 from django.utils import timezone
 
-from .models import INBOX_FAILED, INBOX_PROCESSED, InboxMessage, _write_immutable_row_fields
+from .models import (
+    INBOX_FAILED,
+    INBOX_PROCESSED,
+    INBOX_RECEIVED,
+    InboxMessage,
+    _write_immutable_row_fields,
+)
 
 
 class SyncEventProcessor(Protocol):
@@ -52,3 +58,23 @@ def process_inbox_event(inbox_message, processor, now=None):
         processed_at=now,
     )
     return INBOX_PROCESSED
+
+
+def process_received_events(event_type, processor, *, limit=500):
+    """Run `processor` over the accepted-but-unprocessed (RECEIVED) Inbox
+    messages of exactly one `event_type`, oldest first, through
+    process_inbox_event() above. Returns how many were attempted.
+
+    This is the public way for the module that owns an event type to
+    consume its own accepted events on Central (ADR-016 section 6) without
+    reading InboxMessage itself. Calling it again is harmless: a message
+    leaves RECEIVED the first time it is processed, whatever the outcome.
+    """
+    messages = list(
+        InboxMessage.objects.filter(event_type=event_type, processing_state=INBOX_RECEIVED)
+        .select_related("source_node")
+        .order_by("id")[:limit]
+    )
+    for message in messages:
+        process_inbox_event(message, processor)
+    return len(messages)
