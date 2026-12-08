@@ -36,6 +36,9 @@ DJANGO_SETTINGS_MODULE=linuxlab.settings.central .venv/bin/python manage.py mana
 DJANGO_SETTINGS_MODULE=linuxlab.settings.central .venv/bin/python manage.py manage_sync_node issue --name "Lab A" --node-id <node_uuid>
 ```
 
+`issue`, `rotate` and `revoke` accept an optional `--reason "…"`; it is kept in the
+operations trace next to who ran the command (never the secret itself).
+
 `rotate` issues a new secret (again printed once). There is no grace
 window: the previous secret stops authenticating the moment the command
 succeeds, so update the Node's `LINUXLAB_SYNC_SECRET` and restart its sync

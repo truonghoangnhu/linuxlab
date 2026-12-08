@@ -76,6 +76,16 @@ A sync-enabled Node with missing or malformed sync configuration fails
 loudly (the `sync_events` management command refuses to start) rather than
 silently running unsynced.
 
+## Operations trace (COMMON, OPTIONAL)
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `LINUXLAB_BUILD_ID` | *(unset)* | A deployment build identifier (for example the deployed git SHA). Appended to the package version in every trace record and incident, so affected versions can be told apart. |
+| `LINUXLAB_INCIDENT_INTAKE` | *(unset)* | Who takes a new incident before anyone has triaged it. Unset means `node-administrator` on a Node and `system-administrator` on Central; set it to a real contact. |
+| `LINUXLAB_OPS_DISPLAY_TIME_ZONE` | `Asia/Ho_Chi_Minh` | Records are stored in UTC; `ops_lookup` also prints times in this zone and reads un-zoned `--from`/`--to` values in it. |
+
+See [Khi LinuxLab báo lỗi, tra ở đâu?](khi-linuxlab-bao-loi-tra-o-dau.md).
+
 ## Node classroom hostname placeholder
 
 `deploy/env/node.env.example` uses `node.example.invalid` as a placeholder

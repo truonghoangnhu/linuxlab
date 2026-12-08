@@ -8,6 +8,13 @@ today, not aspirational future features.
 
 Start here based on what you're trying to do:
 
+## LinuxLab reported an error — where do I look?
+
+[Khi LinuxLab báo lỗi, tra ở đâu?](khi-linuxlab-bao-loi-tra-o-dau.md) — the
+one lookup (`manage.py ops_lookup`) for incident codes (`INC-…`), operation
+codes (`OP-…`) and bug records (`BUG-…`), with a complete worked example
+(in Vietnamese).
+
 ## I'm setting up a new host
 
 1. [installation.md](installation.md) — production prerequisites (Linux,
