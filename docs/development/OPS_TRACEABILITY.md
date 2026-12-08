@@ -13,9 +13,15 @@ the test that proves it, and what is not.
 
 | You have | It identifies | Where it comes from |
 | --- | --- | --- |
-| `OP-…` / `operation_id` | one operation on one instance | opened by the trace middleware, `@traced_command`, the sync worker, or `trace.ensure_operation()` |
-| `INC-…` / `incident_id` | one occurrence of a failure | `trace.report_incident()` |
-| `BUG-…` / `bug_id` (+ GitHub Issue number) | one confirmed defect | `manage.py ops_bug open` on Central |
+| `OP-<origin>-…` / `operation_id` | one operation on one instance | opened by the trace middleware, `@traced_command`, the sync worker, or `trace.ensure_operation()` |
+| `INC-<origin>-…` / `incident_id` | one occurrence of a failure | `trace.report_incident()` |
+| `BUG-…` / `bug_id` (+ GitHub Issue number once confirmed) | one defect | `manage.py ops_bug open` on Central |
+
+`<origin>` is the issuing instance: eight hex digits of the Node id, `C`
+for Central, `L` for a Node without an id. Always build a code with
+`trace.operation_code()` / `trace.incident_code()` (for a stored record,
+pass `origin=trace.code_origin_of(record)`); never assemble one by hand.
+The page shows the `X-LinuxLab-Operation-Code` response header.
 
 The sync event id (`DomainEvent.event_id`) is the cross-instance link. Put
 it in `related_event_id` whenever a step creates, sends or receives an event.
@@ -75,10 +81,14 @@ it in `related_event_id` whenever a step creates, sends or receives an event.
    `test_every_error_code_the_code_base_emits_is_in_the_catalog` fails
    otherwise. Never reuse a code for a new meaning.
 
-8. **Node → Central.** A Node incident reaches Central automatically
-   unless it is an operational event. If your feature needs its *own*
-   records on Central, register a sync contract in your own module — do
-   not put payloads into ops records.
+8. **Node → Central.** Nothing to do: an operation that writes a
+   `required` record, or ends in an incident, gets an `OperationDigest` in
+   the same transaction and the sync worker reports it to Central. Set
+   `related_event_id` on the `required` step that enqueues your business
+   event, so Central can tell "waiting to be sent" from "retries used up"
+   from "confirmed". If your feature needs its *own* records on Central,
+   register a sync contract in your own module — do not put payloads into
+   ops records or reports.
 
 9. **Tests.** At least: success, denied, unexpected error (assert the
    incident and that no exception text is stored), and — for a `required`
@@ -114,7 +124,7 @@ Nothing of Phase 2 exists yet. When it does:
 
 ## 2. Coverage inventory
 
-Status as of commit on `feature/ops-traceability`, 2026-12-07. "Evidence"
+Status of `feature/ops-traceability`, 2026-12-08. "Evidence"
 is an automated test unless it says otherwise. A row without evidence is
 not covered.
 
@@ -133,8 +143,11 @@ not covered.
 | Node registration commands | `manage_sync_node issue/rotate/revoke` | Operator, Node id, optional `--reason`, outcome; never the secret | `linuxlab/ops/tests/test_commands.py` |
 | Package commands | `manage_central_package publish/build`, `manage_node_package verify/import/status/activate/rollback` | Operator, object ids, outcome (boundary record) | `test_coverage_other_entry_points.py::test_package_commands_are_traced_at_their_boundary` |
 | Trace lookup itself | `ops_lookup`, `ops_bug`, `ops_retention`, Django admin `ops/*` | Who searched/exported what scope, count; refused attempts | `linuxlab/ops/tests/test_lookup_access.py`, `test_retention.py`, `test_commands.py` |
-| Bug register | `ops_bug …` | One record per defect, owner, lifecycle, grouping, merge/split, recurrence, sanitized issue text | `linuxlab/ops/tests/test_bugs.py`, `test_acceptance_missing_result.py` |
-| End to end | teacher's code → final state | Who, when, Node saved, sync stage, retries, receipts on Central, final state; one bug record | `linuxlab/ops/tests/test_acceptance_missing_result.py`; run for real on two separate databases on 2026-12-07 (operator guide, section 4) |
+| Start at Central with only the code | `ops_lookup <code>`, admin "Tra cứu theo mã" | Source Node from the code when nothing was received; after sync: Node, time, last step, outcome, intake contact and one of four result states; legacy and unplaceable codes explained | `linuxlab/ops/tests/test_central_start.py` (offline → Central → Node → reconnect → Central; dead letter; lost ACK; legacy code; sync off; incident code; admin page and 403), `test_regression_review_e015d0a.py` |
+| Node operation reports | sync worker → `ops.operation.reported` → `NodeOperationReport` | One digest per result-producing or failed operation, written in its transaction; reported by the worker; re-armed after a channel failure without growth or incident loop | `test_central_start.py::test_a_dead_lettered_result_is_reported_without_a_loop_and_without_manual_requeue_of_reports`, `::test_a_lost_acknowledgement_and_resends_give_the_same_lookup_result`, `test_intake_and_untraced.py::test_a_successful_submit_shows_a_code_that_names_the_node_and_owes_central_one_report` |
+| Incident intake contact | `LINUXLAB_INCIDENT_INTAKE`, error page, `ops_lookup intake` | The configured contact on the page and on each incident; "chưa cấu hình đầu mối" when unset; a Node's contact reaches Central with its reports | `test_intake_and_untraced.py`, `test_trace_core.py::test_an_unconfigured_intake_is_stored_empty_and_shown_as_not_configured`, `test_central_start.py` |
+| Bug register | `ops_bug …` | Draft → confirmed only with one owner and one verified open Issue of the repository; database constraint; concurrency; lifecycle; grouping, merge/split/withdraw; recurrence reopens; legacy records flagged and reconciled; sanitized issue text | `linuxlab/ops/tests/test_bug_confirmation.py`, `test_bugs.py`, `test_acceptance_missing_result.py` |
+| End to end | teacher's code → final state | Who, when, Node saved, sync stage, retries, receipts on Central, final state; one bug record | `linuxlab/ops/tests/test_acceptance_missing_result.py`; run for real on two separate databases on 2026-12-08 (operator guide, section 4) |
 
 ### 2.2 Covered generically only
 
@@ -151,28 +164,41 @@ routes or annotated its views.
 Evidence that the generic record exists:
 `test_coverage_other_entry_points.py::test_an_undescribed_route_is_still_traced_generically`.
 
-### 2.3 Not traced by decision
+### 2.3 Not traced — a kept contract, not a gap
 
-| Component | Reason | To change it |
+Decided by the Owner (2026-12-08): these keep their "writes nothing"
+contract. They are exceptions to "every access is recorded", on purpose.
+
+| Component | Contract kept | If accountability for a manual run is needed |
 | --- | --- | --- |
-| `GET /api/v1/sync/probe/` | Corrective B spec section 7: the probe writes nothing, "no audit record" | Owner decision amending that spec |
-| `manage.py diagnose_deployment` (all modes) | Defined as read-only; reports on its own output | Same |
-| `/healthz`, `/readyz`, `/health/`, `/ready/` | Probes must not write; pure noise | — |
-| Release gate (`scripts/phase1_release_gate.py`) | Has its own sanitized evidence and exit codes; runs against throw-away databases | — |
+| `GET /api/v1/sync/probe/` | Corrective B spec section 7: no row of any kind, "no audit record" included | Recorded by the caller: the operator notes the run on the incident (`ops_bug triage --cause`), or the release gate records its own diagnostics run in its evidence |
+| `manage.py diagnose_deployment` (all modes) | Read-only; reports on its own output | Same |
+| `/healthz`, `/readyz`, `/health/`, `/ready/` | Probes never write | — |
+| Release gate (`scripts/phase1_release_gate.py`) | Own sanitized evidence and exit codes, against throw-away databases | — |
 
-Evidence: `test_central_ingest.py::test_routes_defined_as_writing_nothing_are_not_traced`.
+Evidence that the contract still holds:
+`linuxlab/ops/tests/test_central_ingest.py::test_routes_defined_as_writing_nothing_are_not_traced`
+(health endpoints and the probe: no record, no trace header),
+`linuxlab/ops/tests/test_intake_and_untraced.py::test_diagnose_deployment_still_writes_no_trace_record`,
+and the unchanged suites `linuxlab/sync/tests/test_probe.py`,
+`linuxlab/core/tests/test_diagnose_deployment.py`,
+`linuxlab/core/tests/test_health.py`.
 
-### 2.4 Not covered — gaps
+### 2.4 Not covered — the tracking table
 
-| Gap | Effect | Proposed next step |
-| --- | --- | --- |
-| Service functions called with no boundary: authoring through `manage.py shell` (`create_question`, `publish_question_version`, `create_activity_version`, `publish_learning_path` when not via the command) | Creating and publishing questions/activities leaves no trace record | `required=True` steps inside those publish services |
-| Package activation/rollback at service level | Traced only when run through the command; the in-transaction record is missing | `required=True` step in `sync.services.activate_package` / `rollback_package` |
-| Role assignments (`identity.RoleAssignment`) | No service exists for changing them; changes via stock admin get only the generic record | A role-change service with a `required=True` step and a reason |
-| Contextual role in "who" | `actor_role` is `superuser` / `staff` / `account` / `node` / `sync-worker`; the role held *in a context* (Instructor of class X) is not resolved | Resolve through `identity.policies` once actions beyond `learning.review` exist |
-| School / room in "where" | Only the Node id is recorded; LinuxLab has no room or school model | Phase 2 (exam rooms) |
-| Central → Node feedback | A Node does not learn that its incident became `BUG-…` | Not planned; the Node operator asks Central |
-| Bulk requeue after a long outage | One `requeue` per event (pre-existing; see Phase 2 requirement R29) | Out of scope here |
+One table for everything still missing. Update the status column here
+when an item is picked up; do not track these anywhere else.
+
+| # | Missing | Effect today | Next step | Status (2026-12-08) |
+| --- | --- | --- | --- | --- |
+| G1 | **Contextual role** in "who": `actor_role` is `superuser` / `staff` / `account` / `node` / `sync-worker`; the role held *in a context* (Instructor of class X) is not resolved | A record cannot say "as invigilator of session S" | Resolve through `identity.policies` once actions beyond `learning.review` exist; record the context id | Open — not started; needed by Phase 2 E3 |
+| G2 | **Changes to `RoleAssignment`**: no service exists for granting or revoking a role; a change through the stock admin gets only the generic boundary record | Who gave whom which role, and why, is not recorded | A role-change service in `identity` writing a `required=True` step with a reason | Open — not started |
+| G3 | **Package activation / rollback at service level**: traced only at the command boundary | A call to `sync.services.activate_package` / `rollback_package` from anywhere else leaves no record; the record is not in the activation's own transaction | `required=True` step inside both service functions | Open — not started |
+| G4 | **School / room** in "where": only the Node id (and its registered display name on Central) | Two rooms behind one Node cannot be told apart; a school is only as identifiable as its Node's display name | Needs a room/school model — Phase 2 (exam rooms) | Open — depends on Phase 2 |
+| G5 | Authoring through `manage.py shell` (`create_question`, `publish_question_version`, `create_activity_version`, `publish_learning_path` outside the command) | Creating and publishing questions/activities leaves no trace record | `required=True` steps inside those publish services | Open — not started |
+| G6 | Central → Node feedback | A Node does not learn that its incident became `BUG-…` | Not planned; the Node operator asks Central | Accepted limitation |
+| G7 | Bulk requeue of dead-lettered *results* after a long outage | One `requeue` per event (reports no longer need it) | Phase 2 requirement R29 | Open — out of scope here |
+| G8 | Read-only operations at Central | A page view on a Node is traced on the Node only; Central cannot answer for its code | By design (volume, data minimisation); revisit if a need appears | Accepted limitation |
 
 ### 2.5 Access paths that bypass the application layer
 
@@ -197,22 +223,33 @@ direct database or file access.
 
 ## 3. Data classes, retention, backup, deletion
 
-Proposed; the periods need the Owner's confirmation against the
-education-sector retention rules that apply (not reviewed here).
+**The periods below are a proposal awaiting the school's review and
+approval** (against the education-sector retention rules that apply, not
+reviewed here): 180 days for routine reads, 5 years for the rest. Until
+they are approved nothing is deleted on a schedule — LinuxLab starts no
+automatic purge at all. Deletion is always a deliberate act.
 
 | Data | Contains | Proposed retention | Backup | Who may delete, how |
 | --- | --- | --- | --- | --- |
-| Operation records — routine (successful read/search, no incident) | Pseudonymous actor id, object ids, scope | 180 days | With the database | Operator, `ops_retention --class routine`, reason required, itself recorded |
-| Operation records — evidence (every change, submission, grading, sync step, admin action, export, every denied or failed operation, anything tied to an incident) | As above plus reason text | 5 years | With the database | Operator, `ops_retention --class evidence`, same conditions |
-| Incidents | Codes, exception type, ids, triage text | Kept | With the database | Not deletable through LinuxLab |
-| Bug records and history | Title, owner, references, history | Kept | With the database | Not deletable through LinuxLab |
+| Operation records — routine (successful read/search, no incident) | Pseudonymous actor id, object ids, scope | 180 days (proposed) | With the database | An operator, `ops_retention --class routine --before … --reason … --confirm` |
+| Operation records — evidence (every change, submission, grading, sync step, admin action, export, every denied or failed operation, anything tied to an incident) | As above plus reason text | 5 years (proposed) | With the database | An operator, `ops_retention --class evidence`, same conditions |
+| Operation digests / Node operation reports | Code, pseudonymous actor, object id, step, outcome, delivery state, intake contact | With the evidence class (proposed) | With the database | Not purged by `ops_retention` today |
+| Incidents | Codes, exception type, ids, triage text, assignee | Kept | With the database | Not deletable through LinuxLab |
+| Bug records and history | Title, owner, Issue number, references, history | Kept | With the database | Not deletable through LinuxLab |
 | `linuxlab.ops` / `linuxlab.ops.fallback` log lines | Identifiers; incident lines include a Python traceback | Per host log rotation | Not backed up by LinuxLab | Host administrator |
 
+Every purge is intentional and accountable: without `--confirm` the command
+only counts; with it, a cut-off date and a reason are required, and the
+purge writes its own record — who ran it, which class, up to when, why,
+and how many records were removed
+(`linuxlab/ops/tests/test_retention.py`).
+
 Permissions: `ops.view_operationrecord`, `ops.view_incident`,
-`ops.view_bugrecord` (look), `ops.export_operationrecord` (export),
-`ops.triage_incident` (triage), `ops.purge_operationrecord` (reserved for
-a future UI; today purging is a command-line operation). None is granted
-by default.
+`ops.view_bugrecord`, `ops.view_nodeoperationreport` (look),
+`ops.export_operationrecord` (export), `ops.triage_incident` (triage),
+`ops.purge_operationrecord` (reserved for a future UI; today purging is a
+command-line operation by someone with access to the host). None is
+granted by default.
 
 ## 4. Measured cost
 

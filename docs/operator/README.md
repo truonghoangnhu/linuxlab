@@ -10,10 +10,11 @@ Start here based on what you're trying to do:
 
 ## LinuxLab reported an error — where do I look?
 
-[Khi LinuxLab báo lỗi, tra ở đâu?](khi-linuxlab-bao-loi-tra-o-dau.md) — the
-one lookup (`manage.py ops_lookup`) for incident codes (`INC-…`), operation
-codes (`OP-…`) and bug records (`BUG-…`), with a complete worked example
-(in Vietnamese).
+[Khi LinuxLab báo lỗi, tra ở đâu?](khi-linuxlab-bao-loi-tra-o-dau.md) —
+start at Central with the code from the screen (`OP-…` or `INC-…`):
+`manage.py ops_lookup <code>` names the Node it came from and where the
+result stands. Also covers the incident intake contact and bug records
+(`BUG-…`), with a complete worked example (in Vietnamese).
 
 ## I'm setting up a new host
 

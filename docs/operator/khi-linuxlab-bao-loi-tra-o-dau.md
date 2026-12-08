@@ -1,29 +1,38 @@
 # Khi LinuxLab báo lỗi, tra ở đâu?
 
-Trang này dành cho người vận hành Central và Node (giáo viên phụ trách phòng
-máy, quản trị viên). Quyết định thiết kế: [ADR-016](../adr/ADR-016-operations-trace-incidents-bugs.md).
-Quy ước cho người phát triển và bảng bao phủ:
+Trang này dành cho người trực vận hành Central và người phụ trách Node (giáo
+viên phòng máy, quản trị viên). Quyết định thiết kế:
+[ADR-016](../adr/ADR-016-operations-trace-incidents-bugs.md). Quy ước cho
+người phát triển và bảng bao phủ:
 [OPS_TRACEABILITY.md](../development/OPS_TRACEABILITY.md).
 
 ## 1. Ba câu trả lời ngắn
 
 | Câu hỏi | Trả lời |
 | --- | --- |
-| Có lỗi thì vào đâu? | Chạy `manage.py ops_lookup <mã>` trên máy nơi việc xảy ra (Node của trường, hoặc Central). Có giao diện web tương đương tại `/django-admin/ops/` cho người được cấp quyền. |
-| Tra bằng mã nào? | Mã hiện trên màn hình: `INC-…` (mã sự cố) hoặc `OP-…` (mã tác vụ). Không có mã thì tra theo đối tượng (`attempt:<mã bài làm>`), hoặc theo Node và khoảng thời gian. |
-| Ai đang chịu trách nhiệm? | Sự cố: dòng “Đầu mối tiếp nhận”. Bug đã xác nhận: dòng “Đang phụ trách” của hồ sơ bug (`manage.py ops_bug show BUG-…`), kèm một GitHub Issue chính. |
+| Có lỗi thì vào đâu? | **Bắt đầu tại Central.** Chạy `manage.py ops_lookup <mã>` trên Central, hoặc mở “Tra cứu theo mã” tại `/django-admin/ops/operationrecord/lookup/`. Không cần biết trước việc xảy ra ở máy nào. |
+| Tra bằng mã nào? | Chính mã giáo viên thấy trên màn hình: `OP-…` (mã tác vụ) hoặc `INC-…` (mã sự cố). Mã có sẵn phần định danh Node nơi nó được cấp. |
+| Ai đang chịu trách nhiệm? | Sự cố: dòng “Đầu mối tiếp nhận” (đặt bằng `LINUXLAB_INCIDENT_INTAKE`) và “Người xử lý”. Bug đã xác nhận: dòng “Đang phụ trách” trong `ops_bug show BUG-…`, kèm đúng một GitHub Issue chính. |
 
-## 2. Ba loại mã
+## 2. Các loại mã
 
-| Mã | Dạng hiển thị | Nghĩa | Sinh ra khi nào |
-| --- | --- | --- | --- |
-| Mã tác vụ `operation_id` | `OP-1A2B-3C4D-5E6F` | Một việc cụ thể đã chạy trên một máy: một lần nộp bài, một lệnh quản trị, một chu kỳ đồng bộ | Mọi yêu cầu web, mọi lệnh quản trị, mỗi chu kỳ đồng bộ có việc |
-| Mã sự cố `incident_id` | `INC-1A2B-3C4D-5E6F` | Một lần có chuyện không ổn | Lỗi ngoài dự kiến; kết quả ngừng tự gửi; Central từ chối dữ liệu theo cách gợi ý lỗi phần mềm |
-| Mã bug `bug_id` | `BUG-1A2B-3C4D` + số GitHub Issue | Một lỗi phần mềm đã xác nhận. Một bug gom nhiều sự cố ở nhiều trường | Người bảo trì xác nhận tại Central |
+| Mã | Dạng hiển thị | Nghĩa |
+| --- | --- | --- |
+| Mã tác vụ `operation_id` | `OP-88E38E08-4907-73CC-856E` | Một việc cụ thể đã chạy trên một máy: một lần nộp bài, một lệnh quản trị, một chu kỳ đồng bộ |
+| Mã sự cố `incident_id` | `INC-88E38E08-1788-055C-05E5` | Một lần có chuyện không ổn |
+| Mã bug `bug_id` | `BUG-61DE-32B9` + số GitHub Issue | Một lỗi phần mềm. Một bug gom nhiều sự cố ở nhiều trường |
 
-Thêm một mã có sẵn từ trước: **mã sự kiện đồng bộ** (một UUID). Node và
-Central dùng chung mã này cho cùng một kết quả, nên đây là cầu nối khi cần
-tra tiếp từ Node sang Central.
+Nhóm đầu tiên sau `OP-`/`INC-` cho biết **nơi cấp mã**:
+
+| Nhóm đầu | Nghĩa |
+| --- | --- |
+| 8 ký tự, ví dụ `88E38E08` | 8 ký tự đầu của mã Node (đúng như mã Node hiện trong đăng ký tại Central) |
+| `C` | Mã do Central cấp |
+| `L` | Mã do một Node chưa được cấp định danh đồng bộ cấp; Central không xác định được Node |
+| không có (ví dụ `OP-4907-73CC-856E`) | Mã dạng cũ, cấp trước khi có phần Node. Vẫn tra được tại chỗ; tại Central chỉ tra được nếu Node đã gửi báo cáo |
+
+Thêm một mã có sẵn từ trước: **mã sự kiện đồng bộ** (một UUID), Node và
+Central dùng chung cho cùng một kết quả.
 
 Mất mạng, nhập sai, bị từ chối quyền là **sự kiện vận hành bình thường**:
 chúng được ghi thành tác vụ thất bại hoặc bị từ chối kèm mã lỗi, không tự
@@ -31,199 +40,234 @@ thành sự cố hay bug.
 
 ## 3. Cách tra
 
-Trên Node hoặc Central, tại thư mục cài LinuxLab (thay `node` bằng `central`
-khi ở Central):
+Tại Central (thay `central` bằng `node` khi ở Node):
 
 ```
-DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py ops_lookup OP-1A2B-3C4D-5E6F
-DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py ops_lookup INC-1A2B-3C4D-5E6F
-DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py ops_lookup attempt:<mã bài làm>
-DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py ops_lookup <mã sự kiện đồng bộ>
-DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py ops_lookup --node <mã Node> --from 2026-12-08T16:00 --to 2026-12-08T17:00
-DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py ops_lookup --status new
-DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py ops_lookup catalog SYNC_DISABLED
+DJANGO_SETTINGS_MODULE=linuxlab.settings.central .venv/bin/python manage.py ops_lookup OP-88E38E08-4907-73CC-856E
+DJANGO_SETTINGS_MODULE=linuxlab.settings.central .venv/bin/python manage.py ops_lookup INC-88E38E08-1788-055C-05E5
+DJANGO_SETTINGS_MODULE=linuxlab.settings.central .venv/bin/python manage.py ops_lookup attempt:<mã bài làm>
+DJANGO_SETTINGS_MODULE=linuxlab.settings.central .venv/bin/python manage.py ops_lookup <mã sự kiện đồng bộ>
+DJANGO_SETTINGS_MODULE=linuxlab.settings.central .venv/bin/python manage.py ops_lookup --node <mã Node> --from 2026-12-08T18:00 --to 2026-12-08T19:00
+DJANGO_SETTINGS_MODULE=linuxlab.settings.central .venv/bin/python manage.py ops_lookup --status new
+DJANGO_SETTINGS_MODULE=linuxlab.settings.central .venv/bin/python manage.py ops_lookup catalog SYNC_DISABLED
+DJANGO_SETTINGS_MODULE=linuxlab.settings.central .venv/bin/python manage.py ops_lookup intake
 ```
 
-- Giờ nhập ở `--from`/`--to` không kèm múi giờ được hiểu theo giờ vận hành
-  (mặc định giờ Việt Nam). Kết quả luôn in cả giờ UTC và giờ vận hành.
-- Bộ lọc khác: `--event`, `--object type:id`, `--outcome success|failure|denied|skipped`,
-  `--error-code`, `--limit`. `--format json` xuất các bản ghi tác vụ.
-- `ops_lookup catalog` in toàn bộ danh mục mã lỗi: ý nghĩa, thành phần phụ
-  trách, mức độ, thử lại có ích không, và việc cần làm đầu tiên.
-- Mã tác vụ chỉ có trên máy nơi việc xảy ra. Việc ở Node thì tra trên Node.
-  Central chỉ có: các lần Node giao sự kiện, và các sự cố Node gửi lên.
-- Mỗi lần tra cứu cũng được ghi lại (ai tra, phạm vi nào).
+Trên web: `/django-admin/ops/operationrecord/lookup/` (“Tra cứu theo mã”) —
+nhập mã, kết quả giống hệt lệnh trên. Cần quyền `ops.view_operationrecord`;
+người không có quyền nhận trang 403 và lần thử đó được ghi lại.
 
-Mỗi bản ghi tác vụ trả lời: **Ai** (loại và mã giả của người/dịch vụ, vai
-trò), **Khi nào** (lúc xảy ra, lúc máy này ghi nhận, thời lượng), **Ở đâu**
-(Central/Node nào, thành phần, lệnh hoặc địa chỉ, phiên bản phần mềm),
-**Làm gì** (thao tác, đối tượng, phạm vi, số lượng), **Vì sao** (nguồn kích
-hoạt, lý do người có quyền nêu), **Kết quả** (bước, thành công/thất bại/bị
-từ chối, mã lỗi, số lần thử, mã sự cố, mã sự kiện đồng bộ).
+Central trả lời một trong ba kiểu, và chỉ nói điều nó thực sự biết:
+
+1. **Đã có báo cáo của Node** — in Node nguồn, thời điểm phát sinh, bước
+   cuối đã biết, kết quả, đầu mối tiếp nhận tại Node và **tình trạng kết quả**.
+2. **Chưa nhận gì về mã này** — in Node nguồn đọc từ mã, lần gần nhất Central
+   nhận dữ liệu từ Node đó, nơi tra tại chỗ, và đầu mối của Node nếu Central
+   từng được báo.
+3. **Không xác định được Node** (mã dạng cũ, mã `L`, hoặc không có Node đăng
+   ký nào khớp) — in cách tìm bằng thông tin bổ sung.
+
+**Tình trạng kết quả** luôn là một trong bốn:
+
+| Dòng hiển thị | Nghĩa | Việc cần làm |
+| --- | --- | --- |
+| `Node ĐÃ LƯU; KHÔNG có sự kiện đồng bộ (đồng bộ tắt lúc thao tác)` | Kết quả chỉ nằm tại Node, sẽ không tự gửi | Bật `LINUXLAB_SYNC_ENABLED` trước giờ học lần sau; kết quả cũ đọc tại Node |
+| `Node ĐÃ LƯU; ĐANG CHỜ GỬI lên Central` | Bình thường khi mất mạng | Chờ có mạng và tiến trình đồng bộ chạy |
+| `Node ĐÃ LƯU; ĐÃ HẾT LƯỢT THỬ gửi (dead_letter)` | Kết quả ngừng tự gửi | Tại Node: `manage.py sync_events requeue --event-id <mã sự kiện>` rồi `sync_events --once` |
+| `Central ĐÃ XÁC NHẬN` | Central đang giữ kết quả | Không |
+
+Giờ nhập ở `--from`/`--to` không kèm múi giờ được hiểu theo giờ vận hành (mặc
+định giờ Việt Nam). Kết quả luôn in cả giờ UTC và giờ vận hành. Mỗi lần tra
+cứu cũng được ghi lại (ai tra, phạm vi nào).
 
 Học sinh làm bài không cần tài khoản được ghi bằng **mã giả** của người học,
 không có tên. Muốn biết mã giả đó là em nào, đối chiếu với mã bài làm
 (`Attempt …`) mà giáo viên đã ghi lại trên lớp.
 
-## 4. Ví dụ hoàn chỉnh: “Học sinh đã nộp bài nhưng Central chưa thấy kết quả”
+## 4. Ví dụ hoàn chỉnh đã chạy thật
 
-Ví dụ dưới đây đã chạy thật ngày 08/12/2026 trên máy phát triển, với một
-Node và một Central là hai dịch vụ riêng, hai cơ sở dữ liệu riêng, dữ liệu
-giả. Kết quả in nguyên văn; riêng tên tài khoản hệ điều hành của người chạy
-lệnh được thay bằng `giaovien`.
+Chạy ngày 08/12/2026 trên máy phát triển: một Node và một Central là hai dịch
+vụ riêng với **hai cơ sở dữ liệu riêng**, dữ liệu giả (tên trường, tên người,
+số điện thoại đều là giả). Kết quả in nguyên văn; chỗ `…` là phần lược bớt.
 
-**Tình huống.** Internet của trường đang mất. Một học sinh nộp quiz. Sau khi
-nộp, trang hiện `Mã tác vụ: OP-AA68-A581-4186`. Giáo viên báo: Central chưa
-có kết quả.
+**Tình huống.** Internet của trường đang mất. Một học sinh nộp quiz; trang
+hiện `Mã tác vụ: OP-88E38E08-4907-73CC-856E`. Giáo viên nhắn cho người trực
+Central: “học sinh đã nộp bài nhưng chưa thấy kết quả”, kèm mã đó.
 
-**Bước 1 — trên Node, tra bằng mã giáo viên đọc được.**
+### Bước 1 — tại Central, chỉ với mã, khi Node đang offline
 
 ```
-$ manage.py ops_lookup OP-AA68-A581-4186
-== Tác vụ OP-AA68-A581-4186  (operation_id aa68a581-4186-46b9-bafa-84cffd203c1f) ==
-  Ai:      guest 77e790d4-ac34-4d58-b959-4127bf2420a3
-  Ở đâu:   node 94b5b5b9-09af-4340-94c7-fdabf584e754 | POST learn-attempt-submit | phiên bản 0.1.0+demo
+$ manage.py ops_lookup OP-88E38E08-4907-73CC-856E
+== OP-88E38E08-4907-73CC-856E: máy này (Central) không giữ bản ghi nào cho mã này ==
+  Node nguồn (theo mã): Trường THPT Thử Nghiệm - phòng máy B2 — 88e38e08-d6f9-45bb-bb70-95754766e216 (đăng ký: active)
+  Central CHƯA NHẬN dữ liệu nào từ Node này (chưa từng nhận gì).
+  Nghĩa là: việc đã xảy ra tại Node nhưng Node chưa gửi được (mất mạng, đồng bộ tắt, hoặc tiến trình đồng bộ chưa chạy). Central không biết gì thêm.
+  Tra tại chỗ: trên Node đó chạy `manage.py ops_lookup OP-88E38E08-4907-73CC-856E`.
+  Đầu mối tiếp nhận tại Node: Central chưa biết (Node chưa gửi báo cáo nào có đầu mối).
+-- Đầu mối tiếp nhận của máy này (Central): Trực vận hành Central (giả) - 0000 000 000
+```
+
+Người trực biết ngay: trường nào, Node nào, và rằng Central chưa có gì — không
+phải hỏi lại giáo viên “máy nào”.
+
+### Bước 2 — tại Node đó (bằng chứng nằm ở đây)
+
+```
+$ manage.py ops_lookup OP-88E38E08-4907-73CC-856E
+== Tác vụ OP-88E38E08-4907-73CC-856E  (operation_id 490773cc-856e-4781-b48c-e715ab20014b) ==
+  Ai:      guest 67880a85-4d6b-4b00-8597-a0a286b5d8a1
+  Ở đâu:   node 88e38e08-d6f9-45bb-bb70-95754766e216 | POST learn-attempt-submit | phiên bản 0.1.0+demo
   Vì sao:  http_request
   Các bước:
-    2026-12-08 09:29:38Z (16:29:38 +07)  learning     result.saved        submit  success  attempt 6a5e0d47-03e3-4ff2-aae7-13f4e878ad87
-    2026-12-08 09:29:38Z (16:29:38 +07)  sync         sync.enqueued       sync    success  attempt 6a5e0d47-03e3-4ff2-aae7-13f4e878ad87
-        sự kiện 2fb8dd91-db1e-4cfd-8d39-fc6da5b51ee3
-    2026-12-08 09:29:38Z (16:29:38 +07)  learning     request.completed   submit  success  attempt 6a5e0d47-03e3-4ff2-aae7-13f4e878ad87
-        52 ms
-== Bài làm (attempt) 6a5e0d47-03e3-4ff2-aae7-13f4e878ad87 ==
-  Người học (mã giả): 77e790d4-ac34-4d58-b959-4127bf2420a3
-  Bắt đầu: 2026-12-08 09:29:38Z (16:29:38 +07)
-  Máy này ĐÃ LƯU bài nộp lúc 2026-12-08 09:29:38Z (16:29:38 +07) (điểm 1/5).
-== Sự kiện đồng bộ 2fb8dd91-db1e-4cfd-8d39-fc6da5b51ee3 ==
-  Hàng gửi (Outbox) tại máy này: trạng thái pending, số lần gửi hỏng 3
+    2026-12-08 11:57:47Z (18:57:47 +07)  learning     result.saved        submit  success  attempt 4ec1da22-a0f7-421a-ba72-282cc291a6d0
+    2026-12-08 11:57:47Z (18:57:47 +07)  sync         sync.enqueued       sync    success  attempt 4ec1da22-a0f7-421a-ba72-282cc291a6d0
+        sự kiện e0534105-fe21-4282-b287-4b943fe25bd0
+    2026-12-08 11:57:47Z (18:57:47 +07)  learning     request.completed   submit  success  attempt 4ec1da22-a0f7-421a-ba72-282cc291a6d0
+        54 ms
+  Tình trạng kết quả: Node ĐÃ LƯU; ĐANG CHỜ GỬI lên Central
+== Bài làm (attempt) 4ec1da22-a0f7-421a-ba72-282cc291a6d0 ==
+  Người học (mã giả): 67880a85-4d6b-4b00-8597-a0a286b5d8a1
+  Bắt đầu: 2026-12-08 11:57:47Z (18:57:47 +07)
+  Máy này ĐÃ LƯU bài nộp lúc 2026-12-08 11:57:47Z (18:57:47 +07) (điểm 1/5).
+== Sự kiện đồng bộ e0534105-fe21-4282-b287-4b943fe25bd0 ==
+  Hàng gửi (Outbox) tại máy này: trạng thái pending, số lần gửi hỏng 2
     lỗi gần nhất: TRANSIENT_FAILURE
-    lần gửi kế tiếp không sớm hơn: 2026-12-08 09:30:09Z (16:30:09 +07)
+    lần gửi kế tiếp không sớm hơn: 2026-12-08 11:58:00Z (18:58:00 +07)
   Hộp nhận (Inbox) tại máy này: không có.
-  Số lần Central được gửi sự kiện này: tra trên Central bằng `manage.py ops_lookup 2fb8dd91-db1e-4cfd-8d39-fc6da5b51ee3`.
+  Số lần Central được gửi sự kiện này: tra trên Central bằng `manage.py ops_lookup e0534105-fe21-4282-b287-4b943fe25bd0`.
   Kết luận tại máy này: Central CHƯA xác nhận sự kiện.
--- Hàng gửi của máy này theo trạng thái: pending 1
+-- Hàng gửi của máy này theo trạng thái: pending 2
+-- Đầu mối tiếp nhận của máy này (Node 88e38e08-d6f9-45bb-bb70-95754766e216): Cô Lan - phòng máy B2 (giả) - 0000 000 001
 ```
 
-Đọc kết quả:
+Ai nộp (mã giả), lúc nào (18:57:47), Node đã lưu (điểm 1/5), đã tạo sự kiện,
+đã thử gửi 2 lần và hỏng vì không tới được Central. Mất mạng, không mất bài.
 
-| Câu hỏi | Trả lời lấy từ đâu |
-| --- | --- |
-| Ai, phiên nào đã nộp? | `Ai: guest 77e790d4-…` — mã giả của người học; bài làm `6a5e0d47-…` |
-| Lúc nào? | 16:29:38 giờ Việt Nam (09:29:38 UTC) |
-| Node đã lưu chưa? | “Máy này ĐÃ LƯU bài nộp … (điểm 1/5)” và bước `result.saved` |
-| Đồng bộ tới bước nào? | Đã tạo sự kiện (`sync.enqueued`), đang chờ gửi (`pending`) |
-| Có thử lại không? | 3 lần gửi hỏng, lỗi `TRANSIENT_FAILURE` (không tới được Central) |
-| Kết luận | Node đã lưu, Central chưa xác nhận. Đây là mất mạng, không phải mất bài. |
+### Bước 3 — có mạng lại; tại Central, nhập lại đúng mã đó
 
-Không có mã thì tra theo Node và giờ, rồi tìm dòng nộp bài:
-`manage.py ops_lookup --node 94b5b5b9-… --from 2026-12-08T16:25 --to 2026-12-08T16:35`.
-
-**Bước 2 — có mạng lại.** Trong lượt chạy này, lần gửi đầu tiên sau khi có
-mạng tới được Central nhưng câu trả lời bị rớt trên đường về, nên Node gửi
-lại một lần nữa. Tra lại cùng mã trên Node (phần đầu giống bước 1, lược bớt):
+Trong lượt chạy này, lần gửi đầu tiên sau khi có mạng tới được Central nhưng
+câu trả lời bị rớt trên đường về (mất ACK), nên Node gửi lại.
 
 ```
-$ manage.py ops_lookup OP-AA68-A581-4186
-…
-== Sự kiện đồng bộ 2fb8dd91-db1e-4cfd-8d39-fc6da5b51ee3 ==
-  Hàng gửi (Outbox) tại máy này: trạng thái delivered, số lần gửi hỏng 4
-    lỗi gần nhất: TRANSIENT_FAILURE
-    Central xác nhận lúc: 2026-12-08 09:30:26Z (16:30:26 +07)
-  Hộp nhận (Inbox) tại máy này: không có.
-  Số lần Central được gửi sự kiện này: tra trên Central bằng `manage.py ops_lookup 2fb8dd91-db1e-4cfd-8d39-fc6da5b51ee3`.
-  Kết luận tại máy này: Central ĐÃ xác nhận sự kiện.
--- Hàng gửi của máy này theo trạng thái: delivered 1
-```
-
-**Bước 3 — trên Central, tra theo bài làm (hoặc theo mã sự kiện).**
-
-```
-$ manage.py ops_lookup attempt:6a5e0d47-03e3-4ff2-aae7-13f4e878ad87
-== Tác vụ OP-1826-802D-B131  (operation_id 1826802d-b131-4bdc-a78e-e33b35fc821e) ==
-  Ai:      node 94b5b5b9-09af-4340-94c7-fdabf584e754, vai trò node
+$ manage.py ops_lookup OP-88E38E08-4907-73CC-856E
+== Tác vụ OP-88E38E08-4907-73CC-856E tại Node Trường THPT Thử Nghiệm - phòng máy B2 — 88e38e08-d6f9-45bb-bb70-95754766e216  (theo báo cáo của Node) ==
+  Node nguồn:        Trường THPT Thử Nghiệm - phòng máy B2 — 88e38e08-d6f9-45bb-bb70-95754766e216
+  Phát sinh lúc:     2026-12-08 11:57:47Z (18:57:47 +07)
+  Ai:                guest 67880a85-4d6b-4b00-8597-a0a286b5d8a1
+  Việc:              submit attempt 4ec1da22-a0f7-421a-ba72-282cc291a6d0 | learning | POST learn-attempt-submit | phiên bản 0.1.0+demo
+  Bước cuối đã biết: sync.enqueued — kết quả success
+  Tình trạng kết quả: Central ĐÃ XÁC NHẬN
+  Node báo cáo lúc:  2026-12-08 11:57:47Z (18:57:47 +07) (bản báo cáo số 1); Central ghi nhận 2026-12-08 11:58:18Z (18:58:18 +07)
+  Đầu mối tiếp nhận tại Node: Cô Lan - phòng máy B2 (giả) - 0000 000 001
+  Tra chi tiết tại chỗ: trên Node đó chạy `manage.py ops_lookup OP-88E38E08-4907-73CC-856E`.
+== Tác vụ OP-C-1BD7-8717-8044  (operation_id 1bd78717-8044-4288-b841-e44ecb4a893b) ==
+  Ai:      node 88e38e08-d6f9-45bb-bb70-95754766e216, vai trò node
   Ở đâu:   central | POST sync-events | phiên bản 0.1.0+demo
   Vì sao:  http_request
   Các bước:
-    2026-12-08 09:30:17Z (16:30:17 +07)  sync         central.accepted    sync    success  sync_event 2fb8dd91-db1e-4cfd-8d39-fc6da5b51ee3
-        số lượng 1 | sự kiện 2fb8dd91-db1e-4cfd-8d39-fc6da5b51ee3
-== Tác vụ OP-249D-6E87-70EC  (operation_id 249d6e87-70ec-489e-8ffc-65443dcb19b0) ==
-  Ai:      node 94b5b5b9-09af-4340-94c7-fdabf584e754, vai trò node
-  Ở đâu:   central | POST sync-events | phiên bản 0.1.0+demo
-  Vì sao:  http_request
-  Các bước:
-    2026-12-08 09:30:26Z (16:30:26 +07)  sync         central.duplicate   sync    success  sync_event 2fb8dd91-db1e-4cfd-8d39-fc6da5b51ee3
-        số lượng 1 | sự kiện 2fb8dd91-db1e-4cfd-8d39-fc6da5b51ee3
-== Sự kiện đồng bộ 2fb8dd91-db1e-4cfd-8d39-fc6da5b51ee3 ==
+    2026-12-08 11:58:17Z (18:58:17 +07)  sync         central.accepted    sync    success  sync_event e0534105-fe21-4282-b287-4b943fe25bd0
+        số lượng 1 | sự kiện e0534105-fe21-4282-b287-4b943fe25bd0
+== Tác vụ OP-C-EB69-7B45-450A  (operation_id eb697b45-450a-4594-a5d8-495b002f49d2) ==
+  …
+    2026-12-08 11:58:36Z (18:58:36 +07)  sync         central.duplicate   sync    success  sync_event e0534105-fe21-4282-b287-4b943fe25bd0
+        số lượng 1 | sự kiện e0534105-fe21-4282-b287-4b943fe25bd0
+== Sự kiện đồng bộ e0534105-fe21-4282-b287-4b943fe25bd0 ==
   Hàng gửi (Outbox) tại máy này: không có.
-  Hộp nhận (Inbox) tại máy này: nhận từ Node 94b5b5b9-09af-4340-94c7-fdabf584e754 lúc 2026-12-08 09:30:17Z (16:30:17 +07); xảy ra tại Node lúc 2026-12-08 09:29:38Z (16:29:38 +07)
+  Hộp nhận (Inbox) tại máy này: nhận từ Node 88e38e08-d6f9-45bb-bb70-95754766e216 lúc 2026-12-08 11:58:17Z (18:58:17 +07); xảy ra tại Node lúc 2026-12-08 11:57:47Z (18:57:47 +07)
   Số lần máy này (Central) được gửi sự kiện: 2 (nhận mới 1, trùng 1, từ chối 0)
   Kết luận tại máy này: Central ĐÃ xác nhận sự kiện.
+-- Đầu mối tiếp nhận của máy này (Central): Trực vận hành Central (giả) - 0000 000 000
 ```
 
-Central đã được gửi kết quả này **2 lần** (16:30:17 nhận mới, 16:30:26 báo
-trùng) và chỉ giữ **một** bản. Giờ xảy ra tại Node (16:29:38) và giờ Central
-nhận (16:30:17) được ghi riêng.
+Cùng một mã, cùng một nơi tra: Node nguồn, lúc phát sinh, bước cuối, kết quả,
+đầu mối. Central được gửi kết quả 2 lần (do mất ACK) và giữ một bản. Chạy thêm
+một chu kỳ đồng bộ rồi tra lại cho đúng cùng kết quả.
 
-**Bước 4 — khi xác nhận có lỗi phần mềm.** Cũng trong lượt chạy này, một sự
-kiện giả vi phạm quy ước dữ liệu (điểm lớn hơn điểm tối đa) được gửi tới
-Central. Central từ chối và mở sự cố; mã sự cố nằm trong câu trả lời.
+### Biến thể — kết quả đã hết lượt thử (`dead_letter`)
 
-```
-$ manage.py ops_lookup INC-3EDE-F021-8A8F
-== Sự cố INC-3EDE-F021-8A8F  (incident_id 3edef021-8a8f-4851-90ed-d4d9ae1a4d5e) ==
-  Mã lỗi: INVALID_PAYLOAD | mức độ error | An event payload failed its contract validation at Central.
-  Xảy ra: 2026-12-08 09:30:28Z (16:30:28 +07) tại central, liên quan Node 94b5b5b9-09af-4340-94c7-fdabf584e754 | sync | POST sync-events | phiên bản 0.1.0+demo
-  Máy này ghi nhận lúc: 2026-12-08 09:30:28Z (16:30:28 +07)
-  Phân loại: new | Đầu mối tiếp nhận: system-administrator
-  Nguyên nhân: đang xác minh
-  Xử lý ban đầu: Có khả năng là lỗi phần mềm ở Node: mở hồ sơ bug kèm mã sự kiện.
-  Hồ sơ bug: chưa có
-```
-
-Người bảo trì xác nhận đây là bug, mở **một** hồ sơ và nêu người phụ trách,
-gắn số GitHub Issue, rồi chuyển sang đang sửa. (Số `#5` dưới đây chỉ để minh
-hoạ: lượt chạy thử không tạo Issue nào trên GitHub, và số này không liên quan
-tới Issue hay pull request số 5 thật của repo.)
+Một bài nộp khác, mất mạng lâu tới mức kết quả hết lượt thử. Khi có mạng lại,
+**không ai phải làm gì** để Central biết chuyện đó — báo cáo của Node tự tới:
 
 ```
-$ manage.py ops_bug open INC-3EDE-F021-8A8F --title "Central từ chối kết quả có điểm lớn hơn điểm tối đa" --owner maintainer-a
-$ manage.py ops_bug issue BUG-F86D-0E3D --number 5
-$ manage.py ops_bug status BUG-F86D-0E3D in_progress
-$ manage.py ops_bug show BUG-F86D-0E3D
-== Hồ sơ bug BUG-F86D-0E3D: Central từ chối kết quả có điểm lớn hơn điểm tối đa ==
-  Đang phụ trách:      maintainer-a
-  Trạng thái:          in_progress
-  GitHub Issue chính:  https://github.com/truonghoangnhu/linuxlab/issues/5
-  Phát hiện từ:        2026-12-08 16:30 +07 | gần nhất 2026-12-08 16:30 +07
-  Chức năng ảnh hưởng: sync / POST sync-events
-  Phiên bản ảnh hưởng: 0.1.0+demo
-  Số lần xảy ra:       1 trên 1 Node
-  Nguyên nhân:         đang xác minh
-  Sửa tại (PR/commit): -
-  Test chứng minh:     -
-  Phiên bản đã triển khai và xác nhận: -
-  Sự cố liên quan:
-    INC-3EDE-F021-8A8F  2026-12-08 16:30 +07  Node 94b5b5b9-09af-4340-94c7-fdabf584e754  phiên bản 0.1.0+demo
-  Lịch sử xử lý:
-    2026-12-08 16:30 +07  giaovien: confirmed from INC-3EDE-F021-8A8F; 1 incident(s) grouped; owner maintainer-a
-    2026-12-08 16:30 +07  giaovien: issue_linked #5
-    2026-12-08 16:30 +07  giaovien: status confirmed -> in_progress
+$ manage.py ops_lookup OP-88E38E08-20D2-F31A-F7E6        (tại Central, chưa ai requeue)
+== Tác vụ OP-88E38E08-20D2-F31A-F7E6 tại Node Trường THPT Thử Nghiệm - phòng máy B2 — 88e38e08-d6f9-45bb-bb70-95754766e216  (theo báo cáo của Node) ==
+  …
+  Bước cuối đã biết: sync.enqueued — kết quả success
+  Tình trạng kết quả: Node ĐÃ LƯU; ĐÃ HẾT LƯỢT THỬ gửi (dead_letter) — cần requeue tại Node (số lần gửi hỏng theo báo cáo: 2)
+  Node báo cáo lúc:  2026-12-08 11:58:47Z (18:58:47 +07) (bản báo cáo số 2); Central ghi nhận 2026-12-08 11:59:10Z (18:59:10 +07)
+  Đầu mối tiếp nhận tại Node: Cô Lan - phòng máy B2 (giả) - 0000 000 001
+  …
+== Sự kiện đồng bộ 9aeeb396-7e3f-4eeb-b07e-d27d42c0fee4 ==
+  Hàng gửi (Outbox) tại máy này: không có.
+  Hộp nhận (Inbox) tại máy này: không có.
+  Số lần máy này (Central) được gửi sự kiện: 0 (nhận mới 0, trùng 0, từ chối 0)
+  Kết luận tại máy này: Central CHƯA xác nhận sự kiện.
 ```
 
-Từ lúc đó, tra bằng mã sự cố là thấy ngay hồ sơ và người phụ trách:
+Riêng **kết quả** thì vẫn cần người phụ trách Node gửi lại (theo mã sự kiện
+in ở trên). Sau khi làm vậy trong lượt chạy này:
 
 ```
-$ manage.py ops_lookup --status bug_confirmed
-== Sự cố INC-3EDE-F021-8A8F  (incident_id 3edef021-8a8f-4851-90ed-d4d9ae1a4d5e) ==
-  Hồ sơ bug: BUG-F86D-0E3D (GitHub Issue #5) | trạng thái in_progress | phụ trách maintainer-a
+$ manage.py sync_events requeue --event-id 9aeeb396-7e3f-4eeb-b07e-d27d42c0fee4        (tại Node)
+requeued 9aeeb396-7e3f-4eeb-b07e-d27d42c0fee4
+$ manage.py ops_lookup OP-88E38E08-20D2-F31A-F7E6        (tại Central)
+  Tình trạng kết quả: Central ĐÃ XÁC NHẬN
 ```
 
-## 5. Phân loại sự cố và sổ bug
+Suốt lúc mất mạng, hàng gửi của Node không phình ra và không sinh chuỗi sự cố:
+cuối lượt chạy Node có đúng 1 sự cố `SYNC_DEAD_LETTER_TRANSIENT` (về kết quả
+đó) và 3 báo cáo tác vụ, tất cả đã tới Central.
 
-**Sự cố** (mọi máy):
+### Biến thể — mã dạng cũ, và người không đủ quyền
 
 ```
-manage.py ops_bug triage INC-… --status investigating --intake "Cô Lan" --cause "…"
+$ manage.py ops_lookup OP-1234-ABCD-5678        (tại Central; mã dạng cũ, Central chưa có dữ liệu)
+== OP-1234-ABCD-5678: máy này (Central) không giữ bản ghi nào cho mã này ==
+  Đây là mã dạng cũ, không chứa Node nguồn, nên không xác định được nơi phát sinh từ mã.
+  Cách tìm:
+    - hỏi giáo viên trường/phòng máy và giờ xảy ra, rồi tra tại Central bằng
+      `manage.py ops_lookup --node <mã Node> --from <giờ> --to <giờ>`;
+    - hoặc tra theo bài làm: `manage.py ops_lookup attempt:<mã Attempt trên trang>`;
+    - hoặc chạy `manage.py ops_lookup OP-1234-ABCD-5678` ngay trên Node của trường đó.
+```
+
+Mã dạng cũ vẫn tra được tại chỗ trên Node, và tại Central một khi Node đã gửi
+báo cáo (trong lượt chạy, `OP-4907-73CC-856E` cho ra đúng tác vụ ở bước 3).
+
+Trang “Tra cứu theo mã” trên web, cùng lượt chạy: tài khoản nhân viên **không
+có quyền** nhận 403 và lần thử được ghi lại (1 bản ghi bị từ chối); tài khoản
+có quyền `ops.view_operationrecord` nhận 200 với tên Node và dòng
+`Central ĐÃ XÁC NHẬN`.
+
+## 5. Đầu mối tiếp nhận (`LINUXLAB_INCIDENT_INTAKE`)
+
+Đầu mối tiếp nhận là người hoặc bộ phận mà giáo viên báo khi có lỗi. Đặt
+**riêng cho Central và cho từng Node**.
+
+| Việc | Cách làm |
+| --- | --- |
+| Cấu hình | Thêm dòng `LINUXLAB_INCIDENT_INTAKE=<tên và cách liên hệ>` vào `/etc/linuxlab/node.env` (mỗi Node) và `/etc/linuxlab/central.env` (Central), rồi khởi động lại dịch vụ. Xem [configuration.md](configuration.md). |
+| Kiểm tra | `manage.py ops_lookup intake` trên máy đó. Tại Central, lệnh này còn liệt kê đầu mối mà từng Node đã báo. |
+| Giáo viên thấy gì | Trang lỗi có dòng “Báo cho: …”. Mỗi sự cố ghi đầu mối tại thời điểm phát sinh. |
+| Chưa cấu hình | Trang lỗi, kết quả tra cứu và lệnh kiểm tra đều ghi rõ **“chưa cấu hình đầu mối tiếp nhận (đặt LINUXLAB_INCIDENT_INTAKE)”**. LinuxLab không tự điền một cái tên thay thế. |
+
+Trong lượt chạy thử (giá trị giả):
+
+```
+$ manage.py ops_lookup intake        (tại Central)
+Máy này: Central
+Đầu mối tiếp nhận (LINUXLAB_INCIDENT_INTAKE): Trực vận hành Central (giả) - 0000 000 000
+Node Trường THPT Thử Nghiệm - phòng máy B2 (88e38e08-d6f9-45bb-bb70-95754766e216): Cô Lan - phòng máy B2 (giả) - 0000 000 001 — theo báo cáo lúc 2026-12-08 11:59:26Z (18:59:26 +07)
+```
+
+Giá trị thật của từng trường do Owner điền khi triển khai.
+
+## 6. Sự cố và sổ bug
+
+### Sự cố — làm được ở mọi máy, kể cả khi GitHub gián đoạn
+
+```
+manage.py ops_bug triage INC-… --status investigating --assign <người xử lý> [--intake …] [--cause "…"]
 ```
 
 | Phân loại | Nghĩa |
@@ -231,26 +275,49 @@ manage.py ops_bug triage INC-… --status investigating --intake "Cô Lan" --cau
 | `new` | Chưa ai xem |
 | `operational` | Sự kiện vận hành bình thường (ví dụ kết quả ngừng tự gửi do mất mạng) |
 | `investigating` | Đang xác minh nguyên nhân |
-| `bug_confirmed` | Đã gắn vào một hồ sơ bug |
+| `bug_confirmed` | Thuộc một bug đã xác nhận |
 | `resolved` | Đã xử lý, không phải lỗi phần mềm |
 
-Đầu mối tiếp nhận mặc định là `node-administrator` (Node) hoặc
-`system-administrator` (Central); đặt tên người thật bằng biến
-`LINUXLAB_INCIDENT_INTAKE` trong tệp cấu hình.
+### Bug — chỉ ở Central
 
-**Sổ bug** (chỉ ở Central, để không bao giờ có hai hồ sơ chính):
+Từ lúc một hồ sơ ghi `confirmed` cho tới khi đóng, nó có **đúng một người phụ
+trách và đúng một GitHub Issue chính** của repo `truonghoangnhu/linuxlab`.
 
 | Việc | Lệnh |
 | --- | --- |
-| Xác nhận bug từ một sự cố | `ops_bug open INC-… --title "…" --owner <người phụ trách>` |
-| Xem hồ sơ; liệt kê bug đang mở | `ops_bug show BUG-…` (hoặc `#<số Issue>`); `ops_bug list` |
-| Đổi người phụ trách | `ops_bug assign BUG-… --owner <người mới>` |
-| Lấy nội dung đã khử dữ liệu nhạy cảm để tạo GitHub Issue | `ops_bug issue-body BUG-…` |
-| Gắn số Issue chính | `ops_bug issue BUG-… --number <N>` |
+| Ghi nhận nghi vấn lỗi từ một sự cố (bản nháp, có người phụ trách, **không cần GitHub**) | `ops_bug open INC-… --title "…" --owner <người phụ trách>` |
+| Lấy nội dung đã khử dữ liệu nhạy cảm để tạo Issue | `ops_bug issue-body BUG-…` |
+| **Xác nhận bug** (bản nháp → `confirmed`) | `ops_bug confirm BUG-… --issue <N>` |
+| Bản nháp hoá ra không phải lỗi | `ops_bug withdraw BUG-… --reason "…"` |
+| Xem; liệt kê | `ops_bug show BUG-…` (hoặc `#<N>`); `ops_bug list` |
+| Đổi người phụ trách (lịch sử được giữ) | `ops_bug assign BUG-… --owner <người mới>` |
 | Chuyển trạng thái | `ops_bug status BUG-… <trạng thái> [--root-cause …] [--fix …] [--test …] [--deployed …]` |
 | Mở lại; gắn thêm sự cố; tách sự cố gom nhầm; gộp hai hồ sơ | `ops_bug reopen`, `link`, `split`, `merge` |
+| Hồ sơ của phiên bản cũ thiếu Issue | `ops_bug reconcile`, rồi `ops_bug issue BUG-… --number <N>` |
 
-Vòng đời: `confirmed → in_progress → fixed_in_code → deployed_verified → closed`.
+`ops_bug confirm` hỏi GitHub (chỉ gửi số Issue) xem `<N>` có phải một Issue
+**đang mở** của đúng repo không. Số của pull request, số không tồn tại, Issue
+đã đóng, hoặc Issue đã thuộc một bug khác đều bị từ chối. Nếu không hỏi được
+GitHub, hồ sơ **giữ nguyên bản nháp** — không ghi nhận gì theo lời khai.
+
+Trong lượt chạy thử, với GitHub thật (chỉ đọc; không tạo Issue nào):
+
+```
+$ manage.py ops_bug open INC-C-5D13-0384-54F4 --title "Central từ chối kết quả có điểm lớn hơn điểm tối đa" --owner maintainer-a
+== Hồ sơ bug BUG-61DE-32B9: Central từ chối kết quả có điểm lớn hơn điểm tối đa ==
+  Đang phụ trách:      maintainer-a
+  Trạng thái:          draft — BẢN NHÁP, chưa phải bug đã xác nhận
+  GitHub Issue chính:  chưa có
+  …
+$ manage.py ops_bug confirm BUG-61DE-32B9 --issue 5
+CommandError: #5 cannot be the main Issue: #5 is a pull request, not an Issue
+$ manage.py ops_bug confirm BUG-61DE-32B9 --issue 99999
+CommandError: #99999 cannot be the main Issue: #99999 is not an Issue of truonghoangnhu/linuxlab
+$ manage.py ops_bug list
+BUG-61DE-32B9  draft              phụ trách maintainer-a     Issue -      1 lần  Central từ chối kết quả có điểm lớn hơn điểm tối đa
+```
+
+Vòng đời: `draft → confirmed → in_progress → fixed_in_code → deployed_verified → closed`.
 
 - `fixed_in_code` (đã sửa trong mã) bắt buộc nêu nguyên nhân đã xác minh,
   PR/commit sửa và test chứng minh.
@@ -258,51 +325,51 @@ Vòng đời: `confirmed → in_progress → fixed_in_code → deployed_verified
   triển khai. Hai trạng thái này cố ý tách riêng.
 - Cùng lỗi xảy ra lại ở trường khác hay phiên bản khác thì tự gom vào hồ sơ
   cũ, cộng số lần, cập nhật lần gần nhất và danh sách phiên bản.
-- Lỗi tái diễn sau khi đã `deployed_verified` hoặc `closed` thì **mở lại
-  chính hồ sơ đó**, giữ nguyên lịch sử.
+- Lỗi tái diễn sau `deployed_verified` hoặc `closed` thì **mở lại chính hồ sơ
+  đó**, giữ người phụ trách, Issue và lịch sử; lịch sử nhắc mở lại Issue.
 
 **GitHub là công khai.** Chỉ dán lên Issue nội dung do `ops_bug issue-body`
 in ra (mã lỗi, thành phần, phiên bản, số lần). Không dán mã Node, mã tác vụ,
 mã sự cố, tên trường, tên người hay ghi chú phân loại.
 
-## 6. Khi màn hình báo lỗi
+## 7. Khi màn hình báo lỗi
 
-Trang lỗi của LinuxLab viết:
-
-> LinuxLab gặp lỗi khi xử lý yêu cầu … Mã sự cố: **INC-…** — Mã tác vụ: **OP-…**
-
-Học sinh hoặc giáo viên đọc hoặc chụp lại hai mã. Người vận hành chạy
-`ops_lookup INC-…` trên Node đó. Với trang nộp quiz, hai mã hiện ngay dưới
-kết quả, kể cả khi nộp thành công (chỉ có mã tác vụ).
+Trang lỗi của LinuxLab ghi: việc chưa hoàn tất, **Mã sự cố `INC-…`**, **Mã tác
+vụ `OP-…`** và **Báo cho: `<đầu mối tiếp nhận>`**. Giáo viên đọc hoặc chụp lại
+và gửi cho đầu mối. Trang nộp quiz hiện mã tác vụ ngay dưới kết quả, kể cả khi
+nộp thành công.
 
 Nếu trang ghi “(không ghi được)” thay cho mã sự cố: chính việc ghi sự cố đã
-hỏng (thường do cơ sở dữ liệu). Vẫn có mã tác vụ; tìm dòng
-`TRACE_WRITE_FAILED` kèm mã đó trong nhật ký dịch vụ
-(`sudo journalctl -u linuxlab-node -n 200 --no-pager`), rồi theo
-[troubleshooting.md](troubleshooting.md).
+hỏng (thường do cơ sở dữ liệu). Vẫn có mã tác vụ; tìm dòng `TRACE_WRITE_FAILED`
+kèm mã đó trong nhật ký dịch vụ (`sudo journalctl -u linuxlab-node -n 200 --no-pager`),
+rồi theo [troubleshooting.md](troubleshooting.md).
 
-## 7. Những gì không nằm trong tra cứu này
+## 8. Những gì không nằm trong tra cứu này
 
-- `/healthz`, `/readyz`, `diagnose_deployment` và lệnh kiểm tra kết nối
-  Central (probe) không ghi gì vào cơ sở dữ liệu theo thiết kế; kết quả của
-  chúng in ra tại chỗ.
+- `/healthz`, `/readyz`, lệnh `diagnose_deployment` và phép kiểm tra kết nối
+  Central (probe) **không ghi gì** vào cơ sở dữ liệu — đó là cam kết của các
+  công cụ này và được giữ nguyên. Ai chạy một phép chẩn đoán thủ công, nếu cần
+  truy trách nhiệm, được ghi ở công cụ gọi nó (ví dụ ghi vào sự cố bằng
+  `ops_bug triage --cause`, hoặc bằng chứng của release gate).
 - Thao tác trực tiếp vào cơ sở dữ liệu (`psql`, sao lưu/khôi phục),
   `manage.py shell`, và việc đọc tệp cấu hình, khoá, gói bài học trên đĩa
   không đi qua LinuxLab nên không có bản ghi tác vụ.
 - Trang quản trị Wagtail chỉ được ghi ở mức chung (ai, lúc nào, địa chỉ nào,
   kết quả), chưa chi tiết tới từng trang bài học.
+- Tác vụ chỉ đọc (xem trang) không được báo lên Central; tra tại Node.
 
 Bảng đầy đủ: [OPS_TRACEABILITY.md](../development/OPS_TRACEABILITY.md), mục 2.
 
-## 8. Quyền xem và thời hạn lưu
+## 9. Quyền xem và thời hạn lưu
 
 - Lệnh `ops_lookup` chạy bằng quyền của người có quyền vào máy chủ.
-- Trên web (`/django-admin/ops/`): quyền xem, quyền xuất và quyền phân loại
-  là ba quyền riêng, không ai có sẵn; quản trị viên cấp cho từng tài khoản.
+- Trên web: quyền xem, quyền xuất và quyền phân loại là ba quyền riêng, không
+  ai có sẵn; quản trị viên cấp cho từng tài khoản.
 - Bản ghi không chứa mật khẩu, khoá, đáp án, bài làm hay nội dung yêu cầu.
-- Xoá bản ghi cũ chỉ qua `manage.py ops_retention`, phải nêu ngày mốc và lý
-  do; lần xoá cũng được ghi lại. Sự cố và hồ sơ bug không bị xoá. Thời hạn
-  đề xuất: 180 ngày cho lượt đọc thông thường, 5 năm cho phần còn lại — chờ
-  Owner xác nhận.
+- Thời hạn lưu **đề xuất, đang chờ nhà trường đối chiếu và phê duyệt**: 180
+  ngày cho lượt đọc thường, 5 năm cho phần còn lại. LinuxLab **không tự xoá**
+  theo hai mốc này. Xoá chỉ qua `manage.py ops_retention`, phải nêu ngày mốc
+  và lý do; lần xoá ghi lại người thực hiện, lý do và số bản ghi đã xoá. Sự cố
+  và hồ sơ bug không bị xoá.
 - Sao lưu: nằm trong bản sao lưu cơ sở dữ liệu thông thường
   ([backup-restore.md](backup-restore.md)).

@@ -19,8 +19,9 @@ One defect = one Issue. If an Issue already exists for this defect, do not
 open another: link the incident to the existing bug record instead
 (manage.py ops_bug link).
 
-After creating the Issue, record its number on Central:
-    manage.py ops_bug issue BUG-XXXX-XXXX --number <this issue number>
+After creating the Issue, confirm the bug on Central with its number. The
+record is a draft until then; this Issue must be OPEN at that moment:
+    manage.py ops_bug confirm BUG-XXXX-XXXX --issue <this issue number>
 -->
 
 <!-- paste `ops_bug issue-body` output below -->

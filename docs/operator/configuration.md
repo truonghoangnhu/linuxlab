@@ -81,8 +81,14 @@ silently running unsynced.
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `LINUXLAB_BUILD_ID` | *(unset)* | A deployment build identifier (for example the deployed git SHA). Appended to the package version in every trace record and incident, so affected versions can be told apart. |
-| `LINUXLAB_INCIDENT_INTAKE` | *(unset)* | Who takes a new incident before anyone has triaged it. Unset means `node-administrator` on a Node and `system-administrator` on Central; set it to a real contact. |
+| `LINUXLAB_INCIDENT_INTAKE` | *(unset)* | The person or desk a teacher reports a problem to: a name and how to reach them. Set it **separately on Central and on every Node** (`/etc/linuxlab/central.env`, `/etc/linuxlab/node.env`), then restart the service. Shown on the error page ("Báo cho: …"), stored on every incident, and sent to Central with the Node's operation reports. If unset, the page, the lookup and `manage.py ops_lookup intake` all say "chưa cấu hình đầu mối tiếp nhận" — no contact is invented. Check with `manage.py ops_lookup intake`. |
 | `LINUXLAB_OPS_DISPLAY_TIME_ZONE` | `Asia/Ho_Chi_Minh` | Records are stored in UTC; `ops_lookup` also prints times in this zone and reads un-zoned `--from`/`--to` values in it. |
+
+Confirming a bug (`manage.py ops_bug confirm`, Central only) asks GitHub's
+public API whether the given number is an open Issue of
+`truonghoangnhu/linuxlab`. Central therefore needs outbound HTTPS to
+`api.github.com` at that moment and at no other; only the issue number is
+sent. Without it bugs stay drafts and everything else keeps working.
 
 See [Khi LinuxLab báo lỗi, tra ở đâu?](khi-linuxlab-bao-loi-tra-o-dau.md).
 

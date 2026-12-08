@@ -72,6 +72,13 @@ fault before retrying. Each cycle prints one summary line:
 claimed=<n> delivered=<n> dead_lettered=<n> released_transient=<n> released_auth_failure=<n> auth_fault=<bool> protocol_fault=<bool>
 ```
 
+The line counts learner results (business events) only. In the same cycle
+the worker also sends this Node's operation reports for Central's lookup
+(see [Khi LinuxLab báo lỗi, tra ở đâu?](khi-linuxlab-bao-loi-tra-o-dau.md));
+those travel in a separate pass and never change these numbers. A report
+that an outage dead-lettered is re-sent by the worker on its own — only
+learner results need the explicit `requeue` below.
+
 To check the Node's credential against Central without sending any event,
 run the read-only remote diagnostics on the Node (they issue one
 authenticated `GET /api/v1/sync/probe/`, which writes nothing on either
