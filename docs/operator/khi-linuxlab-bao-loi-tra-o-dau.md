@@ -182,7 +182,8 @@ $ manage.py ops_lookup INC-3EDE-F021-8A8F
 
 Người bảo trì xác nhận đây là bug, mở **một** hồ sơ và nêu người phụ trách,
 gắn số GitHub Issue, rồi chuyển sang đang sửa. (Số `#5` dưới đây chỉ để minh
-hoạ; lượt chạy thử không tạo Issue nào trên GitHub.)
+hoạ: lượt chạy thử không tạo Issue nào trên GitHub, và số này không liên quan
+tới Issue hay pull request số 5 thật của repo.)
 
 ```
 $ manage.py ops_bug open INC-3EDE-F021-8A8F --title "Central từ chối kết quả có điểm lớn hơn điểm tối đa" --owner maintainer-a
