@@ -113,3 +113,68 @@ class QuestionVersion(models.Model):
             if persisted_row["published_at"] is not None:
                 raise ValueError("published QuestionVersion is immutable")
             super().save(*args, **kwargs)
+
+
+class BlueprintQuerySet(models.QuerySet):
+    """Blocks the bulk write paths that never call Blueprint.save() or
+    Blueprint.delete() (the PublicationSnapshotQuerySet pattern). Reads are
+    untouched."""
+
+    def bulk_create(self, objs, *args, **kwargs):
+        raise ValueError(
+            "Blueprint cannot be created through QuerySet.bulk_create(); "
+            "linuxlab.assessment.blueprints.create_blueprint() is the only writer"
+        )
+
+    def update(self, **kwargs):
+        raise ValueError("Blueprint is immutable; a different matrix is a new Blueprint")
+
+    def bulk_update(self, objs, fields, *args, **kwargs):
+        raise ValueError("Blueprint is immutable; a different matrix is a new Blueprint")
+
+    def delete(self):
+        raise ValueError("Blueprint is immutable and is never deleted")
+
+
+class Blueprint(StableIdentityModel):
+    """A "ma trận đề" (Phase 2 backlog E2; spec section 13; ADR-017
+    section 2): how many questions an exam takes from the bank per topic
+    and level, and what each is worth.
+
+    The pool a blueprint draws from is the bank's published questions of
+    its subject and grade; there is no QuestionPool table until a task
+    needs a curated pool.
+
+    cells = [{"topic": str, "level": one of QUESTION_LEVELS,
+              "count": positive int, "points_each": decimal text}, ...]
+
+    A frozen ExamVersion names the blueprint it was drawn from (ADR-017
+    point 4), so a blueprint never changes after it is created: a different
+    matrix is a new Blueprint with its own public_id. Ordinary ORM writes
+    are rejected; linuxlab.assessment.blueprints.create_blueprint() is the
+    only writer and validates everything it stores.
+    """
+
+    name = models.CharField(max_length=255)
+    subject = models.CharField(max_length=100)
+    grade = models.CharField(max_length=20)
+    cells = models.JSONField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = models.Manager.from_queryset(BlueprintQuerySet)()
+
+    class Meta:
+        # _base_manager would otherwise be a bare, unguarded Manager
+        # (Task 09 corrective).
+        base_manager_name = "objects"
+
+    def save(self, *args, **kwargs):
+        if self._state.adding:
+            raise ValueError(
+                "Blueprint cannot be created through ordinary application code; "
+                "linuxlab.assessment.blueprints.create_blueprint() is the only writer"
+            )
+        raise ValueError("Blueprint is immutable; a different matrix is a new Blueprint")
+
+    def delete(self, *args, **kwargs):
+        raise ValueError("Blueprint is immutable and is never deleted")
