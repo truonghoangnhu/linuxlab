@@ -39,6 +39,7 @@ INSTALLED_APPS = [
     "linuxlab.publication",
     "linuxlab.catalog",
     "linuxlab.sync",
+    "linuxlab.ops",
 ]
 
 MIDDLEWARE = [
@@ -50,6 +51,8 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "wagtail.contrib.redirects.middleware.RedirectMiddleware",
+    # ADR-016: innermost, so it sees the view's own response and exception.
+    "linuxlab.ops.middleware.OperationTraceMiddleware",
 ]
 
 ROOT_URLCONF = "linuxlab.urls"
@@ -161,3 +164,26 @@ def database_config(default_name):
         "HOST": os.environ.get("POSTGRES_HOST", "127.0.0.1"),
         "PORT": os.environ.get("POSTGRES_PORT", "5432"),
     }
+
+
+# ADR-016: operations trace, incidents and bugs (linuxlab.ops).
+def _software_version():
+    """Package version plus an optional deployment build id (for example a
+    git SHA), so every trace record and incident names the code that ran."""
+    from importlib import metadata
+
+    try:
+        version = metadata.version("linuxlab")
+    except metadata.PackageNotFoundError:
+        version = "unknown"
+    build = os.environ.get("LINUXLAB_BUILD_ID", "").strip()
+    return f"{version}+{build}"[:64] if build else version
+
+
+LINUXLAB_SOFTWARE_VERSION = _software_version()
+# Who takes a new incident before anyone has looked at it. Empty means the
+# profile default: "node-administrator" on a Node, "system-administrator"
+# on Central.
+LINUXLAB_INCIDENT_INTAKE = os.environ.get("LINUXLAB_INCIDENT_INTAKE", "")
+# Records are stored in UTC; the lookup tool also shows this time zone.
+LINUXLAB_OPS_DISPLAY_TIME_ZONE = os.environ.get("LINUXLAB_OPS_DISPLAY_TIME_ZONE", "Asia/Ho_Chi_Minh")

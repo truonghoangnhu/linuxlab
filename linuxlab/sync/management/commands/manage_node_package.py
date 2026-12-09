@@ -5,6 +5,8 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from linuxlab.activities.default_registry import build_default_activity_registry
+from linuxlab.ops import trace
+from linuxlab.ops.commands import traced_command
 from linuxlab.publication.package import PackageVerificationError, verify_package
 from linuxlab.sync.services import PackageImportError, import_package
 from linuxlab.sync.trust import PackageTrustConfigurationError, load_package_trusted_public_key
@@ -67,7 +69,16 @@ class Command(BaseCommand):
         rollback_parser.add_argument("--package-type", required=True)
         rollback_parser.add_argument("--source-public-id", required=True)
 
+    @traced_command(component="sync")
     def handle(self, *args, **options):
+        trace.annotate(
+            object_type="installed_package",
+            object_id=str(options.get("source_public_id") or "")[:100],
+            scope={
+                "package_type": str(options.get("package_type") or ""),
+                "package_version": str(options.get("package_version") or ""),
+            },
+        )
         _require_node_capability()
 
         if options["action"] == "verify":

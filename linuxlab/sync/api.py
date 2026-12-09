@@ -24,10 +24,12 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
+from linuxlab.ops import catalog, trace
+
 from .authentication import NodeAuthenticationError, authenticate_node
 from .capabilities import can_receive_sync_events
 from .configuration import SyncConfigurationError, load_inbound_limits
-from .contracts import WireEventEnvelope
+from .contracts import ACCEPTED, REJECTED, WireEventEnvelope
 from .ingestion import ingest_event
 
 _BEARER_PREFIX = "Bearer "
@@ -107,6 +109,46 @@ def _parse_wire_envelope(item):
     )
 
 
+def _trace_receipts(node, acks):
+    """ADR-016: one best-effort OperationRecord per event Central was handed
+    in this batch, keyed by the event id both sides share -- so "how many
+    times did Central receive this result, and what did it answer each
+    time?" has a countable answer (central.accepted once, then
+    central.duplicate for every resend). A rejection whose code points at a
+    defect rather than at ordinary operation also files one Incident.
+    Nothing here can fail or alter the ingestion that already happened."""
+    receipts = []
+    for ack in acks:
+        fields = {
+            "step": f"central.{ack.status}",
+            "action": "sync",
+            "object_type": "sync_event",
+            "object_id": str(ack.event_id),
+            "related_event_id": ack.event_id,
+        }
+        if ack.status == REJECTED:
+            fields.update(outcome="failure", error_code=ack.code)
+            if catalog.describe(ack.code).opens_incident:
+                incident = trace.report_incident(
+                    ack.code,
+                    component="sync",
+                    object_type="sync_event",
+                    object_id=str(ack.event_id),
+                    related_event_id=ack.event_id,
+                    about_node_id=node.node_id,
+                )
+                if incident is not None:
+                    fields["incident_id"] = incident.incident_id
+        receipts.append(fields)
+    trace.annotate(object_count=len(receipts), scope={"node": str(node.node_id)})
+    trace.record_steps(receipts, component="sync")
+    if any(ack.status == ACCEPTED for ack in acks):
+        # Node incidents that just arrived become Incident rows right away.
+        from linuxlab.ops.sync_bridge import materialize_received_incidents
+
+        materialize_received_incidents()
+
+
 def _ack_to_dict(ack):
     return {
         "event_id": str(ack.event_id),
@@ -133,6 +175,7 @@ class SyncEventsView(View):
         node, error_status = _authenticate_request(node_id, secret)
         if node is None:
             return JsonResponse(_AUTH_FAILED_BODY, status=error_status)
+        trace.annotate(actor_kind="node", actor_id=str(node.node_id), actor_role="node")
 
         try:
             max_events, max_bytes = load_inbound_limits()
@@ -159,9 +202,15 @@ class SyncEventsView(View):
         except ValueError:
             return JsonResponse({"detail": "malformed event envelope"}, status=400)
 
-        results = [_ack_to_dict(ingest_event(node, envelope)) for envelope in envelopes]
+        acks = [ingest_event(node, envelope) for envelope in envelopes]
+        try:
+            _trace_receipts(node, acks)
+        except Exception as exc:  # noqa: BLE001 -- best-effort ops work cannot change the ACK
+            trace.fallback_logger.error(
+                "SYNC_RECEIPT_TRACE_FAILED node_id=%s error=%s", node.node_id, type(exc).__name__
+            )
 
-        return JsonResponse({"results": results}, status=200)
+        return JsonResponse({"results": [_ack_to_dict(ack) for ack in acks]}, status=200)
 
 
 @method_decorator(csrf_exempt, name="dispatch")

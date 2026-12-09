@@ -22,6 +22,9 @@ import uuid
 
 from django.core.management.base import BaseCommand, CommandError
 
+from linuxlab.ops import reports as ops_reports
+from linuxlab.ops import trace
+from linuxlab.ops.commands import traced_command
 from linuxlab.sync.configuration import SyncConfigurationError, load_sync_configuration
 from linuxlab.sync.outbox import OutboxRequeueError, flush_outbox, requeue_outbox_message
 from linuxlab.sync.transports import HttpSyncTransport
@@ -30,6 +33,44 @@ _IDLE_SLEEP_SECONDS = 5
 _AUTH_FAULT_SLEEP_SECONDS = 60
 _REQUEUE_ACTION = "requeue"
 _INVALID_EVENT_ID_MESSAGE = "invalid event identifier"
+
+
+def flush_cycle(transport, configuration, *, now=None):
+    """One worker cycle. Returns the FlushSummary of the BUSINESS events --
+    exactly what a cycle returned before ADR-016 -- from exactly one call
+    of flush_outbox(), as before. The summary line an operator (and the
+    release gate) reads therefore still counts learner results only.
+
+    The operations module's own status reports (`ops.*`) use the same
+    Outbox and the same transport, but are prepared and sent by ops, around
+    that one call:
+
+      1. ops prepares its reports (and re-arms its own dead-lettered ones);
+      2. flush_outbox() sends the business events -- everything not `ops.*`;
+      3. ops sends its own events, unless step 2 just showed that Central
+         cannot be reached or refuses the credential (no point spending
+         their retry budget on a channel known to be down).
+
+    Nothing in steps 1 and 3 can stop or alter step 2."""
+    limits = {
+        "max_events": configuration.batch_max_events,
+        "max_bytes": configuration.batch_max_bytes,
+        "lease_seconds": configuration.lease_seconds,
+    }
+    try:
+        ops_reports.prepare_cycle()
+    except Exception as exc:  # noqa: BLE001 -- reporting must never block delivery
+        trace.fallback_logger.error("OPS_REPORT_PREPARE_FAILED error=%s", type(exc).__name__)
+    if now is not None:
+        limits["now"] = now
+    summary = flush_outbox(transport, exclude_event_type_prefix=ops_reports.OPS_EVENT_PREFIX, **limits)
+    channel_down = summary.auth_fault or summary.protocol_fault or summary.released_transient
+    if not channel_down:
+        try:
+            ops_reports.flush_reports(transport, **limits)
+        except Exception as exc:  # noqa: BLE001 -- see above
+            trace.fallback_logger.error("OPS_REPORT_FLUSH_FAILED error=%s", type(exc).__name__)
+    return summary
 
 
 class Command(BaseCommand):
@@ -100,6 +141,41 @@ class Command(BaseCommand):
                 )
             )
 
+    def _trace_cycle(self, summary):
+        """ADR-016: one OperationRecord per flush cycle that had something
+        to send -- idle polls are not recorded. Per-event delivery state
+        (attempts, last failure) stays where it already lives, on the
+        Outbox row; an event that stops being retried files its own
+        incident in linuxlab.sync.outbox."""
+        if summary.claimed == 0 and not (summary.auth_fault or summary.protocol_fault):
+            return
+        if summary.auth_fault:
+            outcome, code = "failure", "AUTHENTICATION_FAILED"
+        elif summary.protocol_fault:
+            outcome, code = "failure", "REQUEST_INVALID"
+        elif summary.released_transient or summary.dead_lettered:
+            outcome, code = "failure", "SYNC_DELIVERY_DEFERRED"
+        else:
+            outcome, code = "success", ""
+        trace.record_step(
+            "sync.cycle",
+            outcome=outcome,
+            error_code=code,
+            object_type="sync_batch",
+            object_count=summary.claimed,
+            scope={
+                "delivered": summary.delivered,
+                "dead_lettered": summary.dead_lettered,
+                "released_transient": summary.released_transient,
+                "released_auth_failure": summary.released_auth_failure,
+            },
+        )
+
+    @traced_command(component="sync")
+    def _requeue_traced(self, **options):
+        trace.annotate(object_type="sync_event", object_id=str(options.get("event_id") or ""))
+        self._handle_requeue(options)
+
     def _handle_requeue(self, options):
         if options.get("once"):
             raise CommandError("requeue is mutually exclusive with --once")
@@ -125,7 +201,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         del args
         if options.get("action") == _REQUEUE_ACTION:
-            self._handle_requeue(options)
+            self._requeue_traced(**options)
             return
         # Semantic presence check (Fix Round 1 I1): options.get("event_id")
         # is None only when --event-id was never given at all -- a
@@ -142,12 +218,17 @@ class Command(BaseCommand):
         signal.signal(signal.SIGINT, self._handle_stop_signal)
 
         while self._running:
-            summary = flush_outbox(
-                transport,
-                max_events=configuration.batch_max_events,
-                max_bytes=configuration.batch_max_bytes,
-                lease_seconds=configuration.lease_seconds,
-            )
+            with trace.operation(
+                component="sync",
+                entry_point="manage.py sync_events",
+                trigger="worker_cycle",
+                actor_kind="service",
+                actor_id=str(configuration.credentials.node_id),
+                actor_role="sync-worker",
+                action="sync",
+            ):
+                summary = flush_cycle(transport, configuration)
+                self._trace_cycle(summary)
             self._report(summary)
 
             if options.get("once"):

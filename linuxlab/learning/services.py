@@ -11,6 +11,7 @@ from linuxlab.identity.models import Learner
 from linuxlab.identity.services import ensure_learner
 from linuxlab.learning.models import Attempt, Result
 from linuxlab.learning.projections import refresh_progress
+from linuxlab.ops import trace
 from linuxlab.runtime.context import open_pinned_context
 from linuxlab.sync.enqueue import enqueue_sync_event
 
@@ -76,6 +77,66 @@ def get_attempt_by_public_id(public_id):
         .filter(public_id=public_id)
         .first()
     )
+
+
+def describe_attempt(public_id):
+    """Read-only state of one Attempt for the operations lookup (ADR-016):
+    was it started, was it submitted, is a Result saved, and for which
+    learner pseudonym. Identifiers, timestamps and the score only -- never
+    the submission itself. Returns None for an unknown or malformed id."""
+    attempt = get_attempt_by_public_id(public_id)
+    if attempt is None:
+        return None
+    result = Result.objects.filter(attempt=attempt).first()
+    return {
+        "attempt_public_id": attempt.public_id,
+        "learner_public_id": attempt.learner.public_id,
+        "started_at": attempt.started_at,
+        "submitted_at": attempt.submitted_at,
+        "result_saved": result is not None,
+        "score": result.score if result is not None else None,
+        "max_score": result.max_score if result is not None else None,
+    }
+
+
+def _trace_result_saved(attempt_public_id, domain_event, outbox_message, *, step):
+    """ADR-016: the history of a recorded result, written INSIDE the same
+    transaction as the result itself (required=True). If the transaction is
+    undone these records are undone with it, so a submission that did not
+    happen can never read as saved; if they cannot be written, the
+    submission fails rather than being saved without a trace.
+
+    Two facts, kept apart on purpose: this instance saved the result
+    (`step`), and whether a sync event now exists to carry it to Central
+    (`sync.enqueued`, with the event id both sides share) or not
+    (`sync.not_enqueued`, with the reason)."""
+    with trace.ensure_operation(component="learning", entry_point="service:learning.submit"):
+        trace.record_step(
+            step,
+            required=True,
+            component="learning",
+            action="submit",
+            object_type="attempt",
+            object_id=str(attempt_public_id),
+        )
+        common = {
+            "required": True,
+            "component": "sync",
+            "action": "sync",
+            "object_type": "attempt",
+            "object_id": str(attempt_public_id),
+            "related_event_id": domain_event.event_id,
+        }
+        if outbox_message is not None:
+            trace.record_step("sync.enqueued", **common)
+        else:
+            sync_on = settings.LINUXLAB_SYNC_ENABLED is True
+            trace.record_step(
+                "sync.not_enqueued",
+                outcome="skipped",
+                error_code="SYNC_EVENT_NOT_SYNCABLE" if sync_on else "SYNC_DISABLED",
+                **common,
+            )
 
 
 def claim_activity_completion(learner, activity_version):
@@ -147,11 +208,12 @@ def claim_activity_completion(learner, activity_version):
             },
             aggregate_id=attempt.public_id,
         )
-        enqueue_sync_event(
+        outbox_message = enqueue_sync_event(
             domain_event,
             node_id=settings.LINUXLAB_NODE_ID,
             sync_enabled=settings.LINUXLAB_SYNC_ENABLED,
         )
+        _trace_result_saved(attempt.public_id, domain_event, outbox_message, step="completion.claimed")
 
         return result
 
@@ -308,11 +370,12 @@ def _finalize_submission(
         },
         aggregate_id=locked_attempt.public_id,
     )
-    enqueue_sync_event(
+    outbox_message = enqueue_sync_event(
         domain_event,
         node_id=settings.LINUXLAB_NODE_ID,
         sync_enabled=settings.LINUXLAB_SYNC_ENABLED,
     )
+    _trace_result_saved(locked_attempt.public_id, domain_event, outbox_message, step="result.saved")
 
     return result
 

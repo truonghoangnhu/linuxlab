@@ -37,6 +37,7 @@ from linuxlab.identity.services import (
     resolve_or_create_guest_learner,
 )
 from linuxlab.learning.services import get_attempt_by_public_id, start_installed_attempt, submit
+from linuxlab.ops import trace
 from linuxlab.quiz.provider import serialize_installed_assessment_for_learner
 from linuxlab.runtime.content import get_runtime_activity, get_runtime_publication
 from linuxlab.runtime.context import open_pinned_context, open_runtime_context
@@ -138,6 +139,15 @@ def _resolve_existing_node_learner(request):
     return resolve_existing_guest_learner(public_id=request.session.get(_LEARNER_SESSION_KEY))
 
 
+def _trace_learner(request, learner):
+    """ADR-016 "who": a guest is traced by the Learner pseudonym this
+    session already holds -- never a name, never the session key. An
+    authenticated account is identified by the trace middleware itself. A
+    caller with no established identity is left blank, not invented."""
+    if learner is not None and not request.user.is_authenticated:
+        trace.annotate(actor_kind="guest", actor_id=str(learner.public_id))
+
+
 def _resolve_activity_registry_provider(activity):
     """Shared by every view below that needs a learner-safe serializer:
     resolve the registered ActivityProvider for `activity.type_key` from
@@ -220,6 +230,7 @@ class ActivityStartView(View):
             return JsonResponse({"error": "not available"}, status=503)
 
         learner = _resolve_node_learner(request)
+        _trace_learner(request, learner)
 
         try:
             attempt = start_installed_attempt(learner, context, activity_public_id, version)
@@ -230,6 +241,7 @@ class ActivityStartView(View):
         except ValueError:
             return JsonResponse({"error": "package is not active"}, status=409)
 
+        trace.annotate(object_type="attempt", object_id=str(attempt.public_id))
         return HttpResponseRedirect(reverse("learn-attempt", args=[attempt.public_id]), status=303)
 
 
@@ -254,6 +266,7 @@ class AttemptView(View):
             return render(request, "sync/learn_not_found.html", status=404)
 
         learner = _resolve_existing_node_learner(request)
+        _trace_learner(request, learner)
         if learner is None or learner.pk != attempt.learner_id:
             return HttpResponseForbidden("this Attempt does not belong to the current session")
 
@@ -315,6 +328,7 @@ class AttemptSubmitView(View):
             return JsonResponse({"error": "not found"}, status=404)
 
         learner = _resolve_existing_node_learner(request)
+        _trace_learner(request, learner)
         if learner is None or learner.pk != attempt.learner_id:
             return JsonResponse({"error": "forbidden"}, status=403)
 
@@ -322,6 +336,7 @@ class AttemptSubmitView(View):
         try:
             result = submit(attempt, submission, activity_registry)
         except ValueError as exc:
+            trace.annotate(error_code="SUBMISSION_REJECTED")
             return JsonResponse({"error": str(exc)}, status=400)
 
         return JsonResponse(

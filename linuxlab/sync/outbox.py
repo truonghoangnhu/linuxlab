@@ -40,6 +40,8 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from linuxlab.ops import trace
+
 from .configuration import SyncConfigurationError, load_sync_configuration
 from .contracts import (
     ACCEPTED,
@@ -255,6 +257,42 @@ def _representable_next_attempt_at(
         return None
 
 
+_DEAD_LETTER_CODES = {
+    SyncOutcome.AUTH_OR_REGISTRATION_FAILURE: "SYNC_DEAD_LETTER_AUTH",
+    SyncOutcome.PERMANENT_REJECTION: "SYNC_DEAD_LETTER_REJECTED",
+}
+
+
+def _trace_dead_letter(row, failure, attempts):
+    """ADR-016: an event that will no longer be retried on its own is the
+    moment an operator has to act, so it files one Incident (per event) and
+    one OperationRecord carrying the retry count. Best-effort and local to
+    this Node: the Outbox row itself stays the authority on delivery state,
+    and the sync channel never queues a report about itself (which would
+    also double the requeue work after an outage). Events of the ops
+    module's own types are skipped for the same reason."""
+    if row.event_type.startswith("ops."):
+        return
+    code = _DEAD_LETTER_CODES.get(failure.category, "SYNC_DEAD_LETTER_TRANSIENT")
+    subject = {
+        "component": "sync",
+        "object_type": row.aggregate_type,
+        "object_id": str(row.aggregate_public_id),
+        "related_event_id": row.event_id,
+    }
+    with trace.ensure_operation(component="sync", entry_point="service:sync.flush"):
+        incident = trace.report_incident(code, sync_to_central=False, **subject)
+        trace.record_step(
+            "sync.dead_lettered",
+            outcome="failure",
+            action="sync",
+            error_code=code,
+            retry_count=attempts,
+            incident_id=incident.incident_id if incident is not None else None,
+            **subject,
+        )
+
+
 def record_delivery_failure(
     claimed_row, failure, *, policy, now=None, random_source=None, keep_claim=False
 ):
@@ -360,10 +398,28 @@ def record_delivery_failure(
         # can reuse this exact claim for a smaller resend.
 
         _write_immutable_row_fields(current, **changes)
+        if terminal:
+            _trace_dead_letter(current, failure, new_attempts)
         return OutboxMessage.objects.get(pk=current.pk)
 
 
-def claim_outbox_batch(*, max_events, max_bytes, lease_seconds, now=None):
+def _event_type_filter(event_type_prefix, exclude_event_type_prefix):
+    """ADR-016: an optional restriction of one claim to a family of event
+    types, so the worker can flush the operations module's status reports
+    (`ops.`) in a pass of their own and keep its summary of BUSINESS
+    events exactly what it was. Both None (the default) means no
+    restriction -- the behaviour every existing caller has."""
+    condition = Q()
+    if event_type_prefix is not None:
+        condition &= Q(event_type__startswith=event_type_prefix)
+    if exclude_event_type_prefix is not None:
+        condition &= ~Q(event_type__startswith=exclude_event_type_prefix)
+    return condition
+
+
+def claim_outbox_batch(
+    *, max_events, max_bytes, lease_seconds, now=None, event_type_prefix=None, exclude_event_type_prefix=None
+):
     """Claim a bounded batch of due, BUDGET-ELIGIBLE OutboxMessage rows:
     due PENDING rows, plus IN_FLIGHT rows whose lease has expired (a
     prior worker crashed or was killed mid-delivery). A candidate whose
@@ -407,6 +463,7 @@ def claim_outbox_batch(*, max_events, max_bytes, lease_seconds, now=None):
                 Q(state=OUTBOX_PENDING, next_attempt_at__lte=now)
                 | Q(state=OUTBOX_IN_FLIGHT, lease_until__lte=now)
             )
+            .filter(_event_type_filter(event_type_prefix, exclude_event_type_prefix))
             .order_by("next_attempt_at", "created_at", "pk")[:max_events]
         )
 
@@ -789,7 +846,9 @@ def _send_claimed_rows(transport, rows, now=None, policy=None):
     )
 
 
-def flush_outbox(transport, *, max_events, max_bytes, lease_seconds, now=None):
+def flush_outbox(
+    transport, *, max_events, max_bytes, lease_seconds, now=None, event_type_prefix=None, exclude_event_type_prefix=None
+):
     """Claim a bounded, budget-eligible batch, send it through
     `transport` OUTSIDE any open DB transaction, then update delivery
     metadata only for confirmed events (T14-D08, T14-D16, T14-D17,
@@ -808,10 +867,19 @@ def flush_outbox(transport, *, max_events, max_bytes, lease_seconds, now=None):
     The typed SyncConfigurationError carries only the setting name and a
     fixed code -- never a setting's value. The retry policy used for the
     whole cycle is the one that preflight resolved.
+
+    `event_type_prefix` / `exclude_event_type_prefix` (ADR-016) restrict
+    this one flush to, or away from, a family of event types; see
+    _event_type_filter(). Everything else is identical.
     """
     configuration = load_sync_configuration(purpose="worker")
     claimed = claim_outbox_batch(
-        max_events=max_events, max_bytes=max_bytes, lease_seconds=lease_seconds, now=now
+        max_events=max_events,
+        max_bytes=max_bytes,
+        lease_seconds=lease_seconds,
+        now=now,
+        event_type_prefix=event_type_prefix,
+        exclude_event_type_prefix=exclude_event_type_prefix,
     )
     return _send_claimed_rows(transport, list(claimed), now=now, policy=configuration.retry_policy)
 

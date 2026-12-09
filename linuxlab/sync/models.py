@@ -606,7 +606,8 @@ class InboxMessage(ImmutableArtifact):
     never an overwrite (T14-D27), which is enforced entirely at the
     linuxlab.sync.ingestion service layer since this row's own guard
     already forbids any ordinary rewrite. Processing metadata
-    (processing_state, processed_at, processing_error) is mutable only
+    (processing_state, last_processing_attempt_at, processed_at,
+    processing_error) is mutable only
     through linuxlab.sync.processing's private controlled writer, and
     never affects Node ACK/delivery semantics (T14-D12).
     """
@@ -626,6 +627,7 @@ class InboxMessage(ImmutableArtifact):
     processing_state = models.CharField(
         max_length=20, choices=INBOX_STATE_CHOICES, default=INBOX_RECEIVED
     )
+    last_processing_attempt_at = models.DateTimeField(null=True, blank=True)
     processed_at = models.DateTimeField(null=True, blank=True)
     processing_error = models.TextField(blank=True, default="")
 
@@ -681,6 +683,7 @@ _MUTABLE_FIELDS_BY_MODEL = MappingProxyType(
         InboxMessage: frozenset(
             {
                 "processing_state",
+                "last_processing_attempt_at",
                 "processed_at",
                 "processing_error",
             }

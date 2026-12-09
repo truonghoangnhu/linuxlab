@@ -1,5 +1,11 @@
 # Troubleshooting
 
+If a person saw an error code on screen (`INC-…` or `OP-…`), or a result
+is missing, start with
+[Khi LinuxLab báo lỗi, tra ở đâu?](khi-linuxlab-bao-loi-tra-o-dau.md) and
+`manage.py ops_lookup <code>`. The order below is for a service that is
+down or not ready.
+
 Diagnose in this order — each step narrows the problem before you reach
 for a more invasive fix.
 

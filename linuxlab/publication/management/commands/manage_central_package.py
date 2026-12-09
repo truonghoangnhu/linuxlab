@@ -7,6 +7,8 @@ from django.core.management.base import BaseCommand, CommandError
 
 from linuxlab.activities.default_registry import build_default_activity_registry
 from linuxlab.content.models import LearningPathPage
+from linuxlab.ops import trace
+from linuxlab.ops.commands import traced_command
 from linuxlab.publication.models import PublicationSnapshot
 from linuxlab.publication.package import PackageBuildError, build_package
 from linuxlab.publication.signing import (
@@ -136,7 +138,13 @@ class Command(BaseCommand):
         build_parser.add_argument("--version", required=True)
         build_parser.add_argument("--output", required=True)
 
+    @traced_command(component="publication")
     def handle(self, *args, **options):
+        trace.annotate(
+            object_type="learning_path",
+            object_id=str(options.get("learning_path") or "")[:100],
+            scope={"version": str(options.get("version") or "")},
+        )
         _require_central_capability()
 
         if options["action"] == "publish":
