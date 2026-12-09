@@ -1,4 +1,5 @@
 from django.db import transaction
+from django.db.models import OuterRef, Subquery
 from django.utils import timezone
 
 from linuxlab.assessment.models import Question, QuestionVersion
@@ -8,7 +9,46 @@ def create_question(*, name: str) -> Question:
     return Question.objects.create(name=name)
 
 
-def create_question_version(question, type_key, content, answer_key, scoring):
+# Levels of a question (Phase 2 backlog E1), as stable codes: nhận biết,
+# thông hiểu, vận dụng, vận dụng cao. The four levels follow the
+# requirement's acceptance criterion (docs/plans/Phase2-Exam-Requirements.md,
+# R01); they are checked here and not by a database constraint, so the
+# vocabulary can follow the regulations without rewriting published rows.
+QUESTION_LEVELS = ("recognition", "comprehension", "application", "high_application")
+
+# Classification attribute -> longest accepted value (the column width).
+_CLASSIFICATION_LIMITS = {"subject": 100, "grade": 20, "topic": 200, "outcome": 300, "level": 32}
+
+
+def _clean_classification(classification):
+    """Validated column values for a classification mapping. Attributes
+    left out are empty (not classified)."""
+    if classification is None:
+        classification = {}
+    if not isinstance(classification, dict):
+        raise ValueError("classification must be a mapping")  # noqa: TRY004
+    unknown = set(classification) - set(_CLASSIFICATION_LIMITS)
+    if unknown:
+        raise ValueError(f"unknown classification attributes: {sorted(unknown)}")
+    cleaned = {}
+    for name, limit in _CLASSIFICATION_LIMITS.items():
+        value = classification.get(name, "")
+        if not isinstance(value, str):
+            raise ValueError(f"classification {name} must be text")  # noqa: TRY004
+        value = value.strip()
+        if len(value) > limit:
+            raise ValueError(f"classification {name} is longer than {limit} characters")
+        cleaned[name] = value
+    if cleaned["level"] and cleaned["level"] not in QUESTION_LEVELS:
+        raise ValueError(f"classification level must be one of {list(QUESTION_LEVELS)}")
+    return cleaned
+
+
+def create_question_version(question, type_key, content, answer_key, scoring, classification=None):
+    """`classification` is an optional mapping with any of subject, grade,
+    topic, outcome, level. It belongs to the version: to reclassify a
+    question, create (and publish) a new version."""
+    classified = _clean_classification(classification)
     with transaction.atomic():
         locked_question = Question.objects.select_for_update().get(pk=question.pk)
         current_max = (
@@ -25,6 +65,7 @@ def create_question_version(question, type_key, content, answer_key, scoring):
             content=content,
             answer_key=answer_key,
             scoring=scoring,
+            **classified,
         )
 
 
@@ -57,6 +98,37 @@ def get_question_version(question_public_id, version):
         question__public_id=question_public_id,
         version=version,
         published_at__isnull=False,
+    )
+
+
+def find_question_versions(*, subject=None, grade=None, topic=None, outcome=None, level=None):
+    """Published question versions by classification, as a list in a stable
+    order (oldest question first). A question appears at most once, as its
+    LATEST published version: after a question is reclassified it is found
+    under the new classification only. An attribute left out is not
+    filtered on; values match exactly, and an empty string finds the
+    versions that have no value for that attribute."""
+    given = {
+        name: value
+        for name, value in (
+            ("subject", subject),
+            ("grade", grade),
+            ("topic", topic),
+            ("outcome", outcome),
+            ("level", level),
+        )
+        if value is not None
+    }
+    wanted = {name: value for name, value in _clean_classification(given).items() if name in given}
+    latest_published = (
+        QuestionVersion.objects.filter(question=OuterRef("question"), published_at__isnull=False)
+        .order_by("-version")
+        .values("version")[:1]
+    )
+    return list(
+        QuestionVersion.objects.filter(published_at__isnull=False, version=Subquery(latest_published), **wanted)
+        .select_related("question")
+        .order_by("question_id")
     )
 
 

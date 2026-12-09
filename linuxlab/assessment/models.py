@@ -43,6 +43,17 @@ class QuestionVersion(models.Model):
     content = models.JSONField()
     answer_key = models.JSONField()
     scoring = models.JSONField()
+    # Classification (Phase 2 backlog E1, ADR-017 section 2): part of the
+    # version, so it is frozen with it -- reclassifying a question creates a
+    # new version. An empty value means "not classified"; a learning quiz
+    # question needs none. Values are written only through
+    # linuxlab.assessment.services.create_question_version(), which
+    # validates them (the level against QUESTION_LEVELS).
+    subject = models.CharField(max_length=100, blank=True, default="")
+    grade = models.CharField(max_length=20, blank=True, default="")
+    topic = models.CharField(max_length=200, blank=True, default="")
+    outcome = models.CharField(max_length=300, blank=True, default="")
+    level = models.CharField(max_length=32, blank=True, default="")
     published_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
