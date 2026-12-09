@@ -23,6 +23,7 @@ _EXAM_SESSION_ROLE_ACTIONS = {
         "exam.session.plan",
         "exam.session.view",
         "exam.report.view",
+        "exam.grading.regrade",
     },
     _Role.EXAM_INVIGILATOR: {
         "exam.session.view",

@@ -6,10 +6,12 @@ order of questions and of choices -- is drawn once from a recorded seed
 and never again.
 
 Its state does change (backlog E7; ADR-017 point 6): the attempt waits
-until the paper is released, is in progress until its deadline, and then
-is ended. The functions here are the only writers of those fields; when
-the paper is released and when the clock is looked at is decided in
-linuxlab.exam.clock.
+until the paper is released, is in progress until its deadline or until
+the candidate hands in, and then is ended. The functions here are the
+only writers of those fields; when the paper is released and when the
+clock is looked at is decided in linuxlab.exam.clock. An attempt that
+ends is sealed in the same transaction (backlog E9;
+linuxlab.exam.submissions).
 """
 
 import datetime
@@ -17,17 +19,24 @@ import hashlib
 import json
 import secrets
 
-from django.db import models
+from django.db import models, transaction
 from django.utils import timezone
 
 from linuxlab.assessment.default_registry import build_default_question_registry
 from linuxlab.assessment.services import question_choice_ids
 from linuxlab.exam.events import SYSTEM_ACTOR, record_event
-from linuxlab.exam.models import ExamAttempt
+from linuxlab.exam.models import ExamAttempt, ExamSession
+from linuxlab.exam.submissions import get_submission, seal_attempt
 
-# Why an attempt ended. Its time ran out; handing in and collection by the
-# invigilator arrive with their own tasks.
+# Why an attempt ended: the candidate handed in, or the time ran out.
+# Collection by the invigilator arrives with its own task.
+END_SUBMITTED = "submitted"
 END_TIME_UP = "time_up"
+
+
+class AttemptStateError(ValueError):
+    """The attempt is not in a state that allows the step: for example
+    handing in before the paper is released."""
 
 # The only fields that change after an attempt is created.
 _STATE_FIELDS = frozenset({"state", "started_at", "deadline", "ended_at", "end_reason"})
@@ -214,10 +223,25 @@ def start_attempt(locked_session, attempt, started_at):
     )
 
 
+def _end_attempt(locked_session, attempt, *, reason, ended_at, actor, details):
+    # The one way an attempt ends: its state, its event, and -- in the
+    # same transaction -- its sealed and graded submission (ADR-017
+    # point 5).
+    _write_state(attempt, state=ExamAttempt.State.ENDED, ended_at=ended_at, end_reason=reason)
+    record_event(
+        locked_session,
+        actor=actor,
+        action="attempt.ended",
+        target=("attempt", attempt.public_id),
+        details=details,
+    )
+    return seal_attempt(locked_session, attempt)
+
+
 def end_due_attempts(locked_session, now):
-    """End every attempt of the session whose deadline has passed at
-    `now`, and return how many. The end is the deadline itself, whenever
-    the Node gets to it. Called with the session row locked."""
+    """End and seal every attempt of the session whose deadline has
+    passed at `now`, and return how many. The end is the deadline itself,
+    whenever the Node gets to it. Called with the session row locked."""
     due = (
         ExamAttempt.objects.select_for_update()
         .filter(session=locked_session, state=ExamAttempt.State.IN_PROGRESS, deadline__lte=now)
@@ -225,18 +249,44 @@ def end_due_attempts(locked_session, now):
     )
     ended = 0
     for attempt in due:
-        _write_state(
-            attempt,
-            state=ExamAttempt.State.ENDED,
-            ended_at=attempt.deadline,
-            end_reason=END_TIME_UP,
-        )
-        record_event(
+        _end_attempt(
             locked_session,
+            attempt,
+            reason=END_TIME_UP,
+            ended_at=attempt.deadline,
             actor=SYSTEM_ACTOR,
-            action="attempt.ended",
-            target=("attempt", attempt.public_id),
             details={"reason": END_TIME_UP, "deadline": attempt.deadline.isoformat()},
         )
         ended += 1
     return ended
+
+
+def hand_in_attempt(attempt, *, now=None):
+    """The candidate hands in: the attempt ends now and is sealed, and its
+    ExamSubmission is returned. From this moment no answer of the attempt
+    can change.
+
+    An attempt is sealed once. Handing in again returns the submission
+    that exists; a hand-in that arrives at or after the deadline gets the
+    submission sealed by the clock. Before the paper is released there is
+    nothing to hand in: AttemptStateError.
+    """
+    now = now if now is not None else timezone.now()
+    with transaction.atomic():
+        locked_session = ExamSession.objects.select_for_update().get(pk=attempt.session_id)
+        locked_attempt = ExamAttempt.objects.select_for_update().get(pk=attempt.pk)
+        if locked_attempt.state == ExamAttempt.State.ENDED:
+            return get_submission(locked_attempt)
+        if locked_attempt.state != ExamAttempt.State.IN_PROGRESS:
+            raise AttemptStateError(f"the attempt is {locked_attempt.state}, not in progress")
+        if now >= locked_attempt.deadline:
+            end_due_attempts(locked_session, now)
+            return get_submission(locked_attempt)
+        return _end_attempt(
+            locked_session,
+            locked_attempt,
+            reason=END_SUBMITTED,
+            ended_at=now,
+            actor=locked_attempt.candidate,
+            details={"reason": END_SUBMITTED},
+        )

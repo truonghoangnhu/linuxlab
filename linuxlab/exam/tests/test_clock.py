@@ -523,7 +523,16 @@ def test_closing_after_the_deadline_ends_the_attempts_first(two_signed_in, invig
     actions = list(
         ExamEvent.objects.filter(session=session).order_by("sequence").values_list("action", flat=True)
     )
-    assert actions[-3:] == ["attempt.ended", "attempt.ended", "session.closed"]
+    # Each attempt is ended, sealed and graded (E9) before the session closes.
+    assert actions[-7:] == [
+        "attempt.ended",
+        "submission.sealed",
+        "submission.graded",
+        "attempt.ended",
+        "submission.sealed",
+        "submission.graded",
+        "session.closed",
+    ]
 
 
 # --- the candidate's page and its status --------------------------------------------------
