@@ -25,6 +25,13 @@ class QuestionProvider(Protocol):
         the order shown never changes grading."""
         ...
 
+    def validate_response(self, content: dict[str, Any], response: Any) -> None:
+        """Raise ValueError unless `response` is a well-formed response to
+        this content -- the shape evaluate() expects, naming only what the
+        content offers. It never looks at the answer key: a wrong answer is
+        well formed. An exam checks each save with it (Phase 2 backlog E8)."""
+        ...
+
     def evaluate(
         self,
         content: dict[str, Any],

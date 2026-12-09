@@ -2,8 +2,8 @@
 
 linuxlab.exam owns these models and nothing else writes them. Phase 2
 backlog E2 adds Exam and ExamVersion, E3 ExamSession and ExamCandidate,
-E4 ExamEvent, E6 ExamAttempt, E7 the attempt's state and deadline;
-responses, submissions and gradings arrive with their own tasks.
+E4 ExamEvent, E6 ExamAttempt, E7 the attempt's state and deadline, E8
+ExamResponse; submissions and gradings arrive with their own tasks.
 """
 
 from typing import ClassVar
@@ -325,3 +325,81 @@ class ExamAttempt(StableIdentityModel):
 
     def delete(self, *args, **kwargs):
         raise ValueError("an ExamAttempt is fixed at creation and is never deleted")
+
+
+_RESPONSE_APPEND_ONLY = "ExamResponse is append-only: a save is never changed or deleted"
+_RESPONSE_ONE_WRITER = (
+    "ExamResponse cannot be created through ordinary application code; "
+    "linuxlab.exam.responses.save_response() is the only writer"
+)
+
+
+class ExamResponseQuerySet(models.QuerySet):
+    """Blocks every bulk write path of ExamResponse (the
+    ImmutableArtifactQuerySet pattern). Reads are untouched."""
+
+    def bulk_create(self, objs, *args, **kwargs):
+        raise ValueError(_RESPONSE_ONE_WRITER)
+
+    def update(self, **kwargs):
+        raise ValueError(_RESPONSE_APPEND_ONLY)
+
+    def bulk_update(self, objs, fields, *args, **kwargs):
+        raise ValueError(_RESPONSE_APPEND_ONLY)
+
+    def delete(self):
+        raise ValueError(_RESPONSE_APPEND_ONLY)
+
+
+class ExamResponse(models.Model):
+    """One save of one answer (ADR-017 point 5; requirement R18). Every
+    time a candidate answers, a row is added; the current answer to a
+    question is its latest save, and the earlier ones stay as the record
+    of how the paper was worked.
+
+    Append-only. linuxlab.exam.responses.save_response() is the only
+    writer; every ordinary ORM write, update and delete is rejected here.
+    Within an attempt, `sequence` runs from 1 without gaps and each save
+    holds the hash of the one before it, so an answer changed or removed
+    outside the save path shows in
+    linuxlab.exam.responses.verify_response_chain().
+
+    `save_id` is the identifier the browser gave this save: the same save
+    arriving twice is stored once. `received_at` is the Node's clock. The
+    rows are local to the Node; what leaves it is the sealed submission.
+    """
+
+    attempt = models.ForeignKey(ExamAttempt, on_delete=models.PROTECT, related_name="responses")
+    sequence = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    question_public_id = models.UUIDField()
+    value = models.JSONField()
+    save_id = models.UUIDField()
+    received_at = models.DateTimeField()
+    previous_hash = models.CharField(max_length=64)
+    chain_hash = models.CharField(max_length=64)
+
+    objects = models.Manager.from_queryset(ExamResponseQuerySet)()
+
+    class Meta:
+        # _base_manager would otherwise be a bare, unguarded Manager
+        # (Task 09 corrective).
+        base_manager_name = "objects"
+        constraints: ClassVar[list[models.BaseConstraint]] = [
+            models.UniqueConstraint(
+                fields=["attempt", "sequence"], name="unique_exam_response_sequence_per_attempt"
+            ),
+            models.UniqueConstraint(
+                fields=["attempt", "save_id"], name="unique_exam_response_save_id_per_attempt"
+            ),
+            models.CheckConstraint(
+                condition=Q(sequence__gte=1), name="exam_response_sequence_gte_1"
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self._state.adding:
+            raise ValueError(_RESPONSE_ONE_WRITER)
+        raise ValueError(_RESPONSE_APPEND_ONLY)
+
+    def delete(self, *args, **kwargs):
+        raise ValueError(_RESPONSE_APPEND_ONLY)
