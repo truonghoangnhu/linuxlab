@@ -9,9 +9,10 @@ _Role = RoleAssignment.Role
 #
 # - the teacher (Instructor) plans the session -- its roster and staff --
 #   and reads it and its reports;
-# - the invigilator (ExamInvigilator) runs it: opens it, releases the
-#   paper, grants extra time, moves a candidate to another workstation,
-#   pauses, collects, reads reports, exports the dossier;
+# - the invigilator (ExamInvigilator) runs it: opens it, reissues a lost
+#   access code, releases the paper, grants extra time, moves a candidate
+#   to another workstation, pauses, collects, closes it, reads reports,
+#   exports the dossier;
 # - the school leader (ExamSupervisor) reads the session, its reports and
 #   its record and confirms the record, and changes nothing.
 #
@@ -26,11 +27,13 @@ _EXAM_SESSION_ROLE_ACTIONS = {
     _Role.EXAM_INVIGILATOR: {
         "exam.session.view",
         "exam.session.open",
+        "exam.candidate.reissue_code",
         "exam.paper.release",
         "exam.attempt.extend_time",
         "exam.candidate.move",
         "exam.session.pause",
         "exam.session.collect",
+        "exam.session.close",
         "exam.report.view",
         "exam.dossier.export",
     },

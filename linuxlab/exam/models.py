@@ -98,15 +98,27 @@ class ExamSession(StableIdentityModel):
     is worth nothing in another (ADR-018 point 4). It is created through
     identity's public function and only read here.
 
-    Written through linuxlab.exam.sessions only. The session's states and
-    times arrive with the task that opens and closes a session.
+    Written through linuxlab.exam.sessions and linuxlab.exam.access only.
+    `state` moves forward only -- planned, open, closed -- and each move
+    has its ExamEvent. Candidates can sign in only while it is open
+    (ADR-018 point 2). `codes_issued_at` marks the moment the access codes
+    were issued, from which the roster is frozen.
     """
+
+    class State(models.TextChoices):
+        PLANNED = "planned", "Planned"
+        OPEN = "open", "Open"
+        CLOSED = "closed", "Closed"
 
     exam_version = models.ForeignKey(ExamVersion, on_delete=models.PROTECT, related_name="sessions")
     name = models.CharField(max_length=255)
     context = models.OneToOneField(
         "identity.LearningContext", on_delete=models.PROTECT, related_name="+"
     )
+    state = models.CharField(max_length=20, choices=State.choices, default=State.PLANNED)
+    codes_issued_at = models.DateTimeField(null=True, blank=True)
+    opened_at = models.DateTimeField(null=True, blank=True)
+    closed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
 
@@ -126,6 +138,12 @@ class ExamCandidate(StableIdentityModel):
     display_name = models.CharField(max_length=200)
     group_label = models.CharField(max_length=100, blank=True, default="")
     external_ref = models.CharField(max_length=100, blank=True, default="")
+    # The candidate's credential for this session (ADR-018 point 2): only
+    # the hash of the access code, made by Django's password hasher. Empty
+    # until codes are issued. The two fields after it throttle guessing.
+    access_code_hash = models.CharField(max_length=255, blank=True, default="")
+    failed_sign_ins = models.PositiveIntegerField(default=0)
+    locked_until = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
