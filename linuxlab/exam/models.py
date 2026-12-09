@@ -1,8 +1,9 @@
 """Exam Engine models (spec section 14; ADR-017).
 
 linuxlab.exam owns these models and nothing else writes them. Phase 2
-backlog E2 adds only Exam and ExamVersion; sessions, candidates, attempts,
-responses, submissions, gradings and events arrive with their own tasks.
+backlog E2 adds Exam and ExamVersion, E3 ExamSession and ExamCandidate;
+attempts, responses, submissions, gradings and events arrive with their
+own tasks.
 """
 
 from typing import ClassVar
@@ -86,3 +87,51 @@ class ExamVersion(models.Model):
 
     def delete(self, *args, **kwargs):
         raise ValueError("a frozen ExamVersion is immutable and is never deleted")
+
+
+class ExamSession(StableIdentityModel):
+    """One sitting of one exact ExamVersion by one roster of candidates
+    (ADR-017 points 1 and 4).
+
+    `context` is the session's own identity LearningContext, of kind
+    "exam_session": staff hold their roles in it, so a role in one session
+    is worth nothing in another (ADR-018 point 4). It is created through
+    identity's public function and only read here.
+
+    Written through linuxlab.exam.sessions only. The session's states and
+    times arrive with the task that opens and closes a session.
+    """
+
+    exam_version = models.ForeignKey(ExamVersion, on_delete=models.PROTECT, related_name="sessions")
+    name = models.CharField(max_length=255)
+    context = models.OneToOneField(
+        "identity.LearningContext", on_delete=models.PROTECT, related_name="+"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class ExamCandidate(StableIdentityModel):
+    """A roster entry of exactly one ExamSession (ADR-018 point 1). It is
+    neither an Account nor a Learner, and sitting a test creates neither.
+
+    The personal fields are a fixed allow-list -- number, name, group, and
+    the school's own student code when the school supplies it. Adding one
+    needs a change to ADR-018. public_id is the only candidate identifier
+    that ever leaves the Node.
+    """
+
+    session = models.ForeignKey(ExamSession, on_delete=models.PROTECT, related_name="candidates")
+    # The exam number for this session ("số báo danh").
+    candidate_number = models.CharField(max_length=20)
+    display_name = models.CharField(max_length=200)
+    group_label = models.CharField(max_length=100, blank=True, default="")
+    external_ref = models.CharField(max_length=100, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints: ClassVar[list[models.BaseConstraint]] = [
+            models.UniqueConstraint(
+                fields=["session", "candidate_number"],
+                name="unique_exam_candidate_number_per_session",
+            ),
+        ]

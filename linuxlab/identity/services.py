@@ -1,4 +1,48 @@
-from linuxlab.identity.models import Learner
+from django.db import transaction
+
+from linuxlab.identity.models import Account, Learner, LearningContext, RoleAssignment
+
+_CONTEXT_KIND_LIMIT = 100
+_CONTEXT_NAME_LIMIT = 255
+
+
+def _clean_text(value, label, limit):
+    if not isinstance(value, str):
+        raise ValueError(f"{label} must be text")  # noqa: TRY004
+    value = value.strip()
+    if not value:
+        raise ValueError(f"{label} must not be empty")
+    if len(value) > limit:
+        raise ValueError(f"{label} is longer than {limit} characters")
+    return value
+
+
+def create_learning_context(*, kind, name):
+    """A new context that role assignments can be scoped to (spec 11.3).
+    Other modules create their contexts here instead of writing the model
+    (ADR-011); `kind` says what the context is, e.g. "exam_session"."""
+    return LearningContext.objects.create(
+        kind=_clean_text(kind, "context kind", _CONTEXT_KIND_LIMIT),
+        name=_clean_text(name, "context name", _CONTEXT_NAME_LIMIT),
+    )
+
+
+def assign_role(*, account, role, context):
+    """Give `account` the role in `context` (None: globally). Assigning
+    the same role in the same context again changes nothing and returns
+    the existing assignment."""
+    if account is None:
+        raise ValueError("account is required")
+    if role not in RoleAssignment.Role.values:
+        raise ValueError(f"unknown role {role!r}")
+    with transaction.atomic():
+        # RoleAssignment has no uniqueness constraint; the account row is
+        # the mutex that keeps two concurrent calls from both inserting.
+        Account.objects.select_for_update().get(pk=account.pk)
+        existing = RoleAssignment.objects.filter(account=account, role=role, context=context).first()
+        if existing is not None:
+            return existing
+        return RoleAssignment.objects.create(account=account, role=role, context=context)
 
 
 def ensure_learner(account):

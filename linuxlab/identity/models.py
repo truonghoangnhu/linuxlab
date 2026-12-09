@@ -46,6 +46,10 @@ class RoleAssignment(StableIdentityModel):
         CONTENT_EDITOR = "content_editor", "Content Editor"
         INSTRUCTOR = "instructor", "Instructor"
         EXAM_INVIGILATOR = "exam_invigilator", "Exam Invigilator"
+        # The school leader of an exam session (ADR-018 point 4): sees the
+        # session, its reports and its record and confirms the record;
+        # changes no response, deadline or submission.
+        EXAM_SUPERVISOR = "exam_supervisor", "Exam Supervisor"
         NODE_ADMINISTRATOR = "node_administrator", "Node Administrator"
         SYSTEM_ADMINISTRATOR = "system_administrator", "System Administrator"
 
