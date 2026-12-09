@@ -1,0 +1,202 @@
+"""Exam sessions, their rosters and their staff (Phase 2 backlog E3;
+ADR-017 point 1; ADR-018 points 1 and 4; requirements R08, R09, R10).
+
+Public service functions of linuxlab.exam. Identity is reached through
+its public functions only: the session's context and every role
+assignment are created there, and every permission question goes through
+identity.policies.can().
+"""
+
+import csv
+import io
+import re
+
+from django.db import transaction
+
+from linuxlab.exam.models import ExamCandidate, ExamSession
+from linuxlab.identity.models import RoleAssignment
+from linuxlab.identity.policies import can
+from linuxlab.identity.services import assign_role, create_learning_context
+
+EXAM_SESSION_CONTEXT_KIND = "exam_session"
+
+# The roles a person can hold in a session: teacher, invigilator, school
+# leader (ADR-018 point 4).
+SESSION_STAFF_ROLES = (
+    RoleAssignment.Role.INSTRUCTOR,
+    RoleAssignment.Role.EXAM_INVIGILATOR,
+    RoleAssignment.Role.EXAM_SUPERVISOR,
+)
+
+_NAME_LIMIT = 255
+
+# Roster file: CSV in UTF-8 with a header row. These columns and no other
+# (ADR-018 point 1); the first two are required, a cell of the other two
+# may be empty or the column left out.
+_REQUIRED_COLUMNS = ("candidate_number", "display_name")
+_OPTIONAL_COLUMNS = ("group_label", "external_ref")
+_LIMITS = {"display_name": 200, "group_label": 100, "external_ref": 100}
+# Letters, digits and hyphens; stored in upper case so "a-01" and "A-01"
+# are one number.
+_CANDIDATE_NUMBER = re.compile(r"[A-Z0-9-]{1,20}")
+
+
+class RosterError(ValueError):
+    """A roster file was refused; nothing from it was stored. `errors` is
+    a list of (line number in the file, message), in file order."""
+
+    def __init__(self, errors):
+        self.errors = errors
+        super().__init__(
+            "the roster file was refused: "
+            + "; ".join(f"line {line}: {message}" for line, message in errors)
+        )
+
+
+def create_exam_session(*, exam_version, name):
+    """A session that will sit exactly `exam_version`, with its own
+    context for staff roles and an empty roster."""
+    if not isinstance(name, str):
+        raise ValueError("session name must be text")  # noqa: TRY004
+    name = name.strip()
+    if not name:
+        raise ValueError("session name must not be empty")
+    if len(name) > _NAME_LIMIT:
+        raise ValueError(f"session name is longer than {_NAME_LIMIT} characters")
+    with transaction.atomic():
+        context = create_learning_context(kind=EXAM_SESSION_CONTEXT_KIND, name=name)
+        return ExamSession.objects.create(exam_version=exam_version, name=name, context=context)
+
+
+def _normalize_candidate_number(value):
+    return value.strip().upper()
+
+
+def _read_roster_text(data):
+    if isinstance(data, bytes):
+        try:
+            return data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise RosterError([(1, "the file is not UTF-8 text")]) from None
+    if isinstance(data, str):
+        return data.removeprefix("﻿")
+    raise RosterError([(1, "the roster must be CSV text")])
+
+
+def _read_header(reader):
+    header = next(reader, None)
+    if header is None or not any(cell.strip() for cell in header):
+        raise RosterError([(1, "the file is empty")])
+    columns = [cell.strip() for cell in header]
+    problems = []
+    repeated = sorted({column for column in columns if columns.count(column) > 1})
+    if repeated:
+        problems.append(f"columns named more than once: {repeated}")
+    unexpected = sorted(set(columns) - set(_REQUIRED_COLUMNS) - set(_OPTIONAL_COLUMNS))
+    if unexpected:
+        problems.append(
+            f"unexpected columns {unexpected}; a roster holds only "
+            f"{list(_REQUIRED_COLUMNS + _OPTIONAL_COLUMNS)}"
+        )
+    missing = [column for column in _REQUIRED_COLUMNS if column not in columns]
+    if missing:
+        problems.append(f"missing columns {missing}")
+    if problems:
+        raise RosterError([(1, problem) for problem in problems])
+    return columns
+
+
+def _clean_row(columns, cells):
+    """(fields, None) for a good row, (None, message) for a bad one."""
+    if len(cells) > len(columns):
+        return None, f"too many cells: {len(cells)} for {len(columns)} columns"
+    row = dict(zip(columns, (cell.strip() for cell in cells), strict=False))
+    number = _normalize_candidate_number(row.get("candidate_number", ""))
+    if not _CANDIDATE_NUMBER.fullmatch(number):
+        return None, "candidate_number must be 1 to 20 letters, digits or hyphens"
+    fields = {"candidate_number": number}
+    for column, limit in _LIMITS.items():
+        value = row.get(column, "")
+        if len(value) > limit:
+            return None, f"{column} is longer than {limit} characters"
+        fields[column] = value
+    if not fields["display_name"]:
+        return None, "display_name must not be empty"
+    return fields, None
+
+
+def import_roster(session, data):
+    """Add the candidates of a roster file to the session. `data` is the
+    file's content, as UTF-8 bytes or as text: CSV with the header
+    candidate_number,display_name[,group_label][,external_ref].
+
+    All or nothing: if any line is wrong, RosterError lists every problem
+    with its line number and no candidate is stored. Returns the new
+    candidates in file order.
+    """
+    reader = csv.reader(io.StringIO(_read_roster_text(data), newline=""))
+    columns = _read_header(reader)
+
+    rows = []
+    errors = []
+    seen = set()
+    for cells in reader:
+        if not any(cell.strip() for cell in cells):
+            continue
+        fields, problem = _clean_row(columns, cells)
+        if problem is None and fields["candidate_number"] in seen:
+            problem = f"candidate_number {fields['candidate_number']} appears more than once in the file"
+        if problem is not None:
+            errors.append((reader.line_num, problem))
+            continue
+        seen.add(fields["candidate_number"])
+        rows.append((reader.line_num, fields))
+    if not rows and not errors:
+        errors.append((1, "the file names no candidates"))
+    if errors:
+        raise RosterError(errors)
+
+    with transaction.atomic():
+        # The session row is the mutex for its roster: two imports cannot
+        # both pass the "already on the roster" check.
+        locked_session = ExamSession.objects.select_for_update().get(pk=session.pk)
+        existing = set(
+            ExamCandidate.objects.filter(
+                session=locked_session, candidate_number__in=seen
+            ).values_list("candidate_number", flat=True)
+        )
+        errors = [
+            (line, f"candidate_number {fields['candidate_number']} is already on this session's roster")
+            for line, fields in rows
+            if fields["candidate_number"] in existing
+        ]
+        if errors:
+            raise RosterError(errors)
+        return ExamCandidate.objects.bulk_create(
+            [ExamCandidate(session=locked_session, **fields) for _, fields in rows]
+        )
+
+
+def get_candidate(session, candidate_number):
+    """The candidate with this number on this session's roster. Raises
+    ExamCandidate.DoesNotExist for anyone who is not on it -- including a
+    candidate of another session."""
+    return ExamCandidate.objects.get(
+        session=session, candidate_number=_normalize_candidate_number(candidate_number)
+    )
+
+
+def assign_session_staff(session, account, role):
+    """Give `account` a staff role -- teacher, invigilator or school
+    leader -- in this session and in no other."""
+    if role not in SESSION_STAFF_ROLES:
+        raise ValueError(
+            f"role must be one of {[staff_role.value for staff_role in SESSION_STAFF_ROLES]}"
+        )
+    return assign_role(account=account, role=role, context=session.context)
+
+
+def session_allows(actor, action, session):
+    """Whether `actor` may do `action` on this session (the action table
+    is in linuxlab.identity.policies)."""
+    return can(actor, action, resource=session, context=session.context)

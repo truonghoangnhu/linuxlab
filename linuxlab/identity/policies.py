@@ -2,12 +2,57 @@ from django.db.models import Q
 
 from linuxlab.identity.models import RoleAssignment
 
+_Role = RoleAssignment.Role
+
+# Exam session actions (Phase 2 backlog E3; ADR-018 points 4 and 5;
+# requirement R08), per role:
+#
+# - the teacher (Instructor) plans the session -- its roster and staff --
+#   and reads it and its reports;
+# - the invigilator (ExamInvigilator) runs it: opens it, releases the
+#   paper, grants extra time, moves a candidate to another workstation,
+#   pauses, collects, reads reports, exports the dossier;
+# - the school leader (ExamSupervisor) reads the session, its reports and
+#   its record and confirms the record, and changes nothing.
+#
+# No other role holds any of them; in particular a NodeAdministrator
+# maintains the Node without any right over a session.
+_EXAM_SESSION_ROLE_ACTIONS = {
+    _Role.INSTRUCTOR: {
+        "exam.session.plan",
+        "exam.session.view",
+        "exam.report.view",
+    },
+    _Role.EXAM_INVIGILATOR: {
+        "exam.session.view",
+        "exam.session.open",
+        "exam.paper.release",
+        "exam.attempt.extend_time",
+        "exam.candidate.move",
+        "exam.session.pause",
+        "exam.session.collect",
+        "exam.report.view",
+        "exam.dossier.export",
+    },
+    _Role.EXAM_SUPERVISOR: {
+        "exam.session.view",
+        "exam.report.view",
+        "exam.dossier.export",
+        "exam.record.confirm",
+    },
+}
+
+# Every exam session action. These are bound to the session they are
+# asked about: only an assignment in that session's own context grants
+# them. A global assignment (context NULL) does not, and neither does an
+# assignment in another session (R08, R10).
+EXAM_SESSION_ACTIONS = frozenset().union(*_EXAM_SESSION_ROLE_ACTIONS.values())
+
 # Role -> actions it grants. Only actions actually required so far are
 # wired up; the remaining approved roles (ADR-012, spec 11.3) exist as
 # RoleAssignment.Role choices without speculative action sets.
-ROLE_ACTIONS = {
-    RoleAssignment.Role.INSTRUCTOR: {"learning.review"},
-}
+ROLE_ACTIONS = {role: set(actions) for role, actions in _EXAM_SESSION_ROLE_ACTIONS.items()}
+ROLE_ACTIONS[_Role.INSTRUCTOR].add("learning.review")
 
 
 def can(actor, action, resource=None, context=None):
@@ -16,7 +61,11 @@ def can(actor, action, resource=None, context=None):
         return False
 
     assignments = RoleAssignment.objects.filter(account=actor, role__in=allowed_roles)
-    if context is not None:
+    if action in EXAM_SESSION_ACTIONS:
+        if context is None:
+            return False
+        assignments = assignments.filter(context=context)
+    elif context is not None:
         assignments = assignments.filter(Q(context=context) | Q(context__isnull=True))
     else:
         assignments = assignments.filter(context__isnull=True)
