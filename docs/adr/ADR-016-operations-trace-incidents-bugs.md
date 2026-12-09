@@ -1,6 +1,6 @@
 # ADR-016 — Operations Trace, Incidents and Bug Register
 
-**Status:** Proposed (2026-12-07, revised 2026-12-08 after review of PR #5 at `e015d0a`) — implemented on `feature/ops-traceability`; in force once the Owner accepts it (ADR-015 section 1).
+**Status:** Accepted (2026-12-09), effective on merge of PR #5 under ADR-015 section 1.
 
 ## Context
 
@@ -121,6 +121,6 @@ Implemented end to end first for: a learner submits a quiz on a Node → the Nod
 - One place to start (Central), one code to quote, one owner to name.
 - Every traced request costs one extra insert (measured on the development machine: about 0.7–0.9 ms on a 6–7 ms page, roughly 12%). A result-producing operation adds one digest row and, later, one report event.
 - Central needs outbound HTTPS to `api.github.com` at the moment a bug is confirmed, and at no other time. Without it bugs stay drafts; everything else works.
-- Ops' own status events are re-armed automatically after a channel failure. This is a deliberate, narrow exception to "requeue is an explicit operator action" and is the Owner's to accept with this ADR.
+- The two ops event types in section 6 may be re-armed automatically after a channel failure. Learning events still require an explicit operator requeue under Corrective B.
 - Modules gain a dependency on `linuxlab.ops`' small public API; `linuxlab.ops` depends on sync's public contract registry, enqueue, requeue and read services.
 - Phase 2 (Exam) must use `required=True` records for every invigilator action and may build its `ExamEvent` log on the same primitives; that decision belongs to the Phase 2 ADRs.
