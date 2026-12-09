@@ -1,6 +1,6 @@
 # ADR-017 — Exam Module, Data Ownership and Exam Result Flow
 
-**Status:** Proposed (2026-12-09) — in force once the Owner accepts it (ADR-015 section 1).
+**Status:** Accepted (2026-12-09), effective on merge of PR #8 under ADR-015 section 1.
 
 ## Context
 
@@ -114,8 +114,13 @@ Server-rendered pages with a small amount of plain JavaScript: a save queue in t
 - The append-only response and event tables grow with every save; one session of 45 candidates and a few hundred saves each is small for PostgreSQL. Retention is decided in E20.
 - Central and Node may run different versions; the event contract and the dossier format are versioned from the start.
 
-## Points for the Owner
+## Owner decisions
 
-1. `ExamSection` is kept inside the frozen `ExamVersion` instead of being a table (point 1).
-2. `ExamGrading` is added beside the entities the spec lists, so that a regrade never touches a sealed submission (point 5).
-3. Default for showing scores to candidates: not shown (point 5).
+Decided by the Owner on 2026-12-09:
+
+1. `ExamGrading` is added beside the entities the spec lists, so that a regrade never touches a sealed submission (point 5).
+
+Defaults that stand as written unless the Owner changes them:
+
+- `ExamSection` is kept inside the frozen `ExamVersion` instead of being a table (point 1).
+- Scores are not shown to candidates unless the session says otherwise (point 5).

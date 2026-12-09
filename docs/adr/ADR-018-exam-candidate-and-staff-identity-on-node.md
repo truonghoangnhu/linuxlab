@@ -1,6 +1,6 @@
 # ADR-018 — Exam Candidate and Staff Identity on a Node
 
-**Status:** Proposed (2026-12-09) — in force once the Owner accepts it (ADR-015 section 1).
+**Status:** Accepted (2026-12-09), effective on merge of PR #8 under ADR-015 section 1.
 
 ## Context
 
@@ -76,8 +76,13 @@ Guest learning still needs no account. Nothing here changes `Learner`, `Anonymou
 - `identity` gains two small public functions (create a passwordless staff account; assign a role in a context) and one role.
 - If a later phase needs pupils to keep one identity across tests, that is a new ADR (identity assurance provider, spec section 24).
 
-## Points for the Owner
+## Owner decisions
 
-1. Candidate identifier: a per-session exam number, with the school's student code only as optional `external_ref` (question 5 of the requirements document).
-2. The new role name `ExamSupervisor` for the school leader.
-3. Access code length (8 characters) and who prints the slips — Central operator or the school.
+Decided by the Owner on 2026-12-09:
+
+1. A candidate is identified by a per-session exam number and signs in with that number and the session access code. The school's student code is only the optional `external_ref` (question 5 of the requirements document).
+
+Defaults that stand as written unless the Owner changes them:
+
+- The role name `ExamSupervisor` for the school leader.
+- Access codes are 8 characters; Central produces the printable slips and the school hands them out.

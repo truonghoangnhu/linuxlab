@@ -1,6 +1,6 @@
 # ADR-020 — Exam-Mode Boundary and Protection Levels
 
-**Status:** Proposed (2026-12-09) — in force once the Owner accepts it (ADR-015 section 1).
+**Status:** Accepted (2026-12-09), effective on merge of PR #8 under ADR-015 section 1.
 
 ## Context
 
@@ -73,7 +73,12 @@ An invigilator can pause one candidate or the whole session; paused time does no
 - R31 stays open until E19. R32 is met by point 2.
 - Workstation registration is a small step before the first session in a lab and is reused afterwards.
 
-## Points for the Owner
+## Owner decisions
 
-1. The guard of point 5: refusing `graded` sessions until the kiosk level exists.
-2. Whether registration of workstations is done by the Node administrator, the invigilator, or either.
+Decided by the Owner on 2026-12-09:
+
+1. The software refuses `graded` sessions until the kiosk level exists (point 5).
+
+Defaults that stand as written unless the Owner changes them:
+
+- A workstation may be registered by the Node administrator or by an invigilator of the session.

@@ -1,6 +1,6 @@
 # ADR-019 — Encrypted Exam Packages, Node Keys and Transport Protection
 
-**Status:** Proposed (2026-12-09) — in force once the Owner accepts it (ADR-015 section 1).
+**Status:** Accepted (2026-12-09), effective on merge of PR #8 under ADR-015 section 1.
 
 ## Context
 
@@ -87,7 +87,7 @@ A database backup of a Node that holds exam data contains papers, answer keys an
 
 ## Alternatives considered
 
-- **Encrypt to the Node key only, no unlock code.** Simpler for the school, but the Node's administrator could open the paper as soon as the package arrives. Kept as the fallback if the Owner prefers it for the mock session (point 1 below).
+- **Encrypt to the Node key only, no unlock code.** Simpler for the school, but the Node's administrator could open the paper as soon as the package arrives. Not chosen: the Owner keeps the unlock code.
 - **Central releases the key online at opening time.** Rejected: a session must start with no Internet (invariant 11).
 - **Rely on disk encryption of the Node alone.** Rejected: it does not protect the package file in transit or on a USB stick, and not against the logged-in administrator.
 - **An application-level encryption layer per workstation above TLS.** Rejected: key handling in page JavaScript adds risk without protecting against anything TLS does not.
@@ -99,8 +99,13 @@ A database backup of a Node that holds exam data contains papers, answer keys an
 - Each lab workstation needs the Node's root certificate. This is the main practical cost and is tried at the familiarization lesson before the mock session.
 - The package builder for exams lives in `publication` beside the existing builder; `exam` supplies the payload through a public function and never touches key material.
 
-## Points for the Owner
+## Owner decisions
 
-1. Keep the session unlock code (recommended), or drop it for the mock session and rely on the Node key and the time lock.
-2. How the school and the education department read "encrypted per computer" (question 3 of the requirements document); point 6 is the proposed answer.
-3. The default margin of 30 minutes for `unlock_not_before`.
+Decided by the Owner on 2026-12-09:
+
+1. The session unlock code is kept (point 4), including for the mock session.
+
+Defaults that stand as written unless the Owner changes them:
+
+- Point 6 is LinuxLab's reading of "encrypted per computer". How the school and the education department read it is still to be asked (question 3 of the requirements document).
+- The margin for `unlock_not_before` is 30 minutes.
