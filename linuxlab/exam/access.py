@@ -15,6 +15,7 @@ from django.contrib.auth.hashers import check_password, make_password
 from django.db import transaction
 from django.utils import timezone
 
+from linuxlab.exam.attempts import ensure_attempt
 from linuxlab.exam.events import SYSTEM_ACTOR, record_event
 from linuxlab.exam.models import ExamCandidate, ExamSession
 from linuxlab.exam.sessions import SessionStateError, acting_role
@@ -136,7 +137,8 @@ def _is_open(session):
 def sign_in_candidate(session, candidate_number, access_code, *, workstation=""):
     """Check a candidate's credential for this session and return the
     candidate, or raise SignInRefused. A success is written to the event
-    log, and so is the moment a candidate gets locked.
+    log, and so is the moment a candidate gets locked. The first success
+    also creates the candidate's attempt (linuxlab.exam.attempts).
 
     The caller -- the check-in page -- binds the returned candidate to its
     own server-side session; nothing here knows about browsers.
@@ -196,6 +198,9 @@ def sign_in_candidate(session, candidate_number, access_code, *, workstation="")
                     target=("candidate", candidate.public_id),
                     workstation=workstation,
                 )
+                # The candidate's one attempt, with its own variant, exists
+                # from the first sign-in; a later one resumes it (E6).
+                ensure_attempt(locked_session, candidate)
     # Raised outside the transaction, so that a counted failure and a lock
     # stay written.
     if refusal is not None:

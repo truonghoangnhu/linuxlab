@@ -132,6 +132,14 @@ def find_question_versions(*, subject=None, grade=None, topic=None, outcome=None
     )
 
 
+def question_choice_ids(question_public_id, version, registry):
+    """The choice ids of a published question version, in authored order
+    (see QuestionProvider.choice_ids). Ids only: no text and no answer."""
+    question_version = get_question_version(question_public_id, version)
+    provider = registry.get(question_version.type_key)
+    return list(provider.choice_ids(question_version.content))
+
+
 def serialize_question_for_learner(question_version, registry):
     if not question_version.is_published:
         raise ValueError("QuestionVersion is not published")

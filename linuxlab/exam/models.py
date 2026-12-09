@@ -2,8 +2,8 @@
 
 linuxlab.exam owns these models and nothing else writes them. Phase 2
 backlog E2 adds Exam and ExamVersion, E3 ExamSession and ExamCandidate,
-E4 ExamEvent; attempts, responses, submissions and gradings arrive with
-their own tasks.
+E4 ExamEvent, E6 ExamAttempt; responses, submissions and gradings arrive
+with their own tasks.
 """
 
 from typing import ClassVar
@@ -231,3 +231,66 @@ class ExamEvent(models.Model):
 
     def delete(self, *args, **kwargs):
         raise ValueError("ExamEvent is append-only: an event is never deleted")
+
+
+class ExamAttemptQuerySet(models.QuerySet):
+    """Blocks every bulk write path of ExamAttempt (the
+    ImmutableArtifactQuerySet pattern). Reads are untouched."""
+
+    def bulk_create(self, objs, *args, **kwargs):
+        raise ValueError(
+            "ExamAttempt cannot be created through QuerySet.bulk_create(); it is "
+            "created only when its candidate signs in"
+        )
+
+    def update(self, **kwargs):
+        raise ValueError("an ExamAttempt's variant is fixed at creation")
+
+    def bulk_update(self, objs, fields, *args, **kwargs):
+        raise ValueError("an ExamAttempt's variant is fixed at creation")
+
+    def delete(self):
+        raise ValueError("an ExamAttempt is fixed at creation and is never deleted")
+
+
+class ExamAttempt(StableIdentityModel):
+    """One candidate's sitting of the session's paper (ADR-017 point 4;
+    spec section 14.1). There is exactly one per candidate: signing in
+    again, or moving to another machine, resumes it.
+
+    `variant` is everything needed to rebuild this candidate's paper: the
+    seed, the exact question versions with their points, the order of the
+    questions and of each question's choices, and the scoring policy. It
+    holds no question text and no answer key. `variant_signature` is the
+    SHA-256 of the order alone (without the seed), by which two candidates'
+    papers can be told apart.
+
+    linuxlab.exam.attempts.ensure_attempt() is the only writer; every
+    ordinary ORM write, update and delete is rejected here.
+    """
+
+    session = models.ForeignKey(ExamSession, on_delete=models.PROTECT, related_name="attempts")
+    candidate = models.OneToOneField(
+        ExamCandidate, on_delete=models.PROTECT, related_name="attempt"
+    )
+    variant = models.JSONField()
+    variant_signature = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = models.Manager.from_queryset(ExamAttemptQuerySet)()
+
+    class Meta:
+        # _base_manager would otherwise be a bare, unguarded Manager
+        # (Task 09 corrective).
+        base_manager_name = "objects"
+
+    def save(self, *args, **kwargs):
+        if self._state.adding:
+            raise ValueError(
+                "ExamAttempt cannot be created through ordinary application code; it "
+                "is created only when its candidate signs in"
+            )
+        raise ValueError("an ExamAttempt's variant is fixed at creation")
+
+    def delete(self, *args, **kwargs):
+        raise ValueError("an ExamAttempt is fixed at creation and is never deleted")
