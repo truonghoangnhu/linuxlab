@@ -16,6 +16,97 @@
       <dd>{{ candidate.group_label }}</dd>
     {% endif %}
   </dl>
-  <p>Em đã đăng nhập. Hãy kiểm tra thông tin trên và chờ giám thị phát đề.</p>
+
+  {% if state == "waiting" %}
+    <p>Em đã đăng nhập. Hãy kiểm tra thông tin trên và chờ giám thị phát đề.</p>
+  {% elif state == "in_progress" %}
+    <p>
+      Thời gian còn lại:
+      <strong id="linuxlab-exam-clock" data-remaining-seconds="{{ remaining_seconds }}"></strong>
+    </p>
+    {% for section in paper.sections %}
+      <section>
+        {% for question in section.questions %}
+          <article>
+            <h2>Câu {{ question.number }}</h2>
+            <p>{{ question.prompt }}</p>
+            <ol type="A">
+              {% for choice in question.choices %}
+                <li>{{ choice.text }}</li>
+              {% endfor %}
+            </ol>
+          </article>
+        {% endfor %}
+      </section>
+    {% endfor %}
+  {% else %}
+    <p>Đã hết giờ làm bài. Bài làm của em đã được thu.</p>
+  {% endif %}
+
+  <div id="linuxlab-exam-status" data-state="{{ state }}" data-status-url="{{ status_url }}"></div>
+  <script>
+    (function () {
+      // The Node's clock is the only clock: this page shows the time left
+      // that the Node gave it, counts down between two answers of the
+      // Node, and reloads when the Node says the state has changed.
+      var status = document.getElementById("linuxlab-exam-status");
+      var state = status.dataset.state;
+      var clock = document.getElementById("linuxlab-exam-clock");
+      var remaining = clock ? parseInt(clock.dataset.remainingSeconds, 10) : null;
+
+      function show() {
+        if (!clock) {
+          return;
+        }
+        var minutes = Math.floor(remaining / 60);
+        var seconds = remaining % 60;
+        clock.textContent = minutes + ":" + (seconds < 10 ? "0" : "") + seconds;
+      }
+
+      function ask() {
+        fetch(status.dataset.statusUrl, { credentials: "same-origin", cache: "no-store" })
+          .then(function (response) {
+            if (response.status === 403) {
+              window.location.reload();
+              return null;
+            }
+            return response.ok ? response.json() : null;
+          })
+          .then(function (answer) {
+            if (!answer) {
+              return;
+            }
+            if (answer.state !== state) {
+              window.location.reload();
+              return;
+            }
+            if (clock && answer.remaining_seconds !== null) {
+              remaining = answer.remaining_seconds;
+              show();
+            }
+          })
+          .catch(function () {
+            // The Node cannot be reached right now: keep counting and ask again.
+          });
+      }
+
+      if (state === "ended") {
+        return;
+      }
+      if (clock) {
+        show();
+        window.setInterval(function () {
+          if (remaining > 0) {
+            remaining -= 1;
+            show();
+          }
+          if (remaining === 0) {
+            ask();
+          }
+        }, 1000);
+      }
+      window.setInterval(ask, state === "waiting" ? 3000 : 15000);
+    })();
+  </script>
 </body>
 </html>

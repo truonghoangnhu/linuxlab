@@ -1,14 +1,16 @@
-"""Pages of an exam session on a Node (Phase 2 backlog E5): the check-in
-page where a candidate signs in, and the candidate's own page of the
-session. The paper itself arrives with later tasks.
+"""Pages of an exam session on a Node: the check-in page where a
+candidate signs in (Phase 2 backlog E5), and the candidate's own page of
+the session with its status (E7) -- waiting for the paper, the paper with
+the time left, or the notice that the time is up. Answering arrives with
+later tasks.
 
-Both exist only where LINUXLAB_CAN_CONDUCT_EXAMS is set (ADR-017 point 8).
+All exist only where LINUXLAB_CAN_CONDUCT_EXAMS is set (ADR-017 point 8).
 """
 
 import uuid
 
 from django.conf import settings
-from django.http import Http404, HttpResponseForbidden, HttpResponseRedirect
+from django.http import Http404, HttpResponseForbidden, HttpResponseRedirect, JsonResponse
 from django.shortcuts import render
 from django.urls import reverse
 from django.views import View
@@ -20,7 +22,9 @@ from linuxlab.exam.access import (
     sign_in_candidate,
     signed_in_candidate,
 )
-from linuxlab.exam.models import ExamSession
+from linuxlab.exam.attempts import get_attempt
+from linuxlab.exam.clock import advance_clock, candidate_paper, remaining_seconds
+from linuxlab.exam.models import ExamAttempt, ExamSession
 
 # The server-side session holds only which candidate of which exam session
 # signed in -- never the access code.
@@ -100,9 +104,18 @@ class CheckInView(View):
         )
 
 
+def _current_attempt(session, candidate):
+    """The candidate's attempt as it stands now: whatever the clock says
+    is due for the session -- a release whose time has come, attempts
+    whose time is up -- is done first (ADR-017 point 6)."""
+    advance_clock(session)
+    return get_attempt(candidate)
+
+
 class CandidateSessionView(View):
     """GET /exam/<session>/ -- the signed-in candidate's page of the
-    session. Anyone else is sent to check-in."""
+    session. Anyone else is sent to check-in. The questions are on the
+    page only while the candidate's attempt is in progress (R13)."""
 
     def get(self, request, session_public_id):
         if not getattr(settings, "LINUXLAB_CAN_CONDUCT_EXAMS", False):
@@ -113,4 +126,39 @@ class CandidateSessionView(View):
             return HttpResponseRedirect(
                 reverse("exam-check-in", kwargs={"session_public_id": session.public_id})
             )
-        return render(request, "exam/session.html", {"session": session, "candidate": candidate})
+        attempt = _current_attempt(session, candidate)
+        context = {
+            "session": session,
+            "candidate": candidate,
+            "state": attempt.state,
+            "status_url": reverse(
+                "exam-session-status", kwargs={"session_public_id": session.public_id}
+            ),
+        }
+        if attempt.state == ExamAttempt.State.IN_PROGRESS:
+            context["paper"] = candidate_paper(attempt)
+            context["remaining_seconds"] = remaining_seconds(attempt)
+        response = render(request, "exam/session.html", context)
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class CandidateStatusView(View):
+    """GET /exam/<session>/status/ -- the state of the signed-in
+    candidate's attempt and the time left as the Node computes it (R21).
+    The page asks for it to learn that the paper is out, to correct its
+    countdown, and to learn that the time is up. No question content."""
+
+    def get(self, request, session_public_id):
+        if not getattr(settings, "LINUXLAB_CAN_CONDUCT_EXAMS", False):
+            return _not_conducting()
+        session = _get_session(session_public_id)
+        candidate = _current_candidate(request, session)
+        if candidate is None:
+            return HttpResponseForbidden("Not signed in to this exam session")
+        attempt = _current_attempt(session, candidate)
+        response = JsonResponse(
+            {"state": attempt.state, "remaining_seconds": remaining_seconds(attempt)}
+        )
+        response["Cache-Control"] = "no-store"
+        return response

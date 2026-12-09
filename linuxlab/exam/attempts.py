@@ -4,18 +4,33 @@ spec section 14.1; requirement R12).
 Each candidate has one ExamAttempt. Its variant -- this candidate's own
 order of questions and of choices -- is drawn once from a recorded seed
 and never again.
+
+Its state does change (backlog E7; ADR-017 point 6): the attempt waits
+until the paper is released, is in progress until its deadline, and then
+is ended. The functions here are the only writers of those fields; when
+the paper is released and when the clock is looked at is decided in
+linuxlab.exam.clock.
 """
 
+import datetime
 import hashlib
 import json
 import secrets
 
 from django.db import models
+from django.utils import timezone
 
 from linuxlab.assessment.default_registry import build_default_question_registry
 from linuxlab.assessment.services import question_choice_ids
-from linuxlab.exam.events import record_event
+from linuxlab.exam.events import SYSTEM_ACTOR, record_event
 from linuxlab.exam.models import ExamAttempt
+
+# Why an attempt ended. Its time ran out; handing in and collection by the
+# invigilator arrive with their own tasks.
+END_TIME_UP = "time_up"
+
+# The only fields that change after an attempt is created.
+_STATE_FIELDS = frozenset({"state", "started_at", "deadline", "ended_at", "end_reason"})
 
 # Layout of ExamAttempt.variant. A change of layout is a new number.
 VARIANT_FORMAT_VERSION = 1
@@ -151,4 +166,77 @@ def ensure_attempt(locked_session, candidate):
         target=("attempt", attempt.public_id),
         details={"variant_signature": signature},
     )
+    if locked_session.paper_released_at is not None:
+        # The paper is already out: this candidate starts now and stops
+        # with everybody else.
+        start_attempt(locked_session, attempt, timezone.now())
     return attempt
+
+
+def paper_deadline(session):
+    """When the time of a session's paper is up: its duration after the
+    release. One moment for the whole session -- a candidate who starts
+    late does not finish late. None before the release."""
+    if session.paper_released_at is None:
+        return None
+    minutes = session.exam_version.payload["duration_minutes"]
+    return session.paper_released_at + datetime.timedelta(minutes=minutes)
+
+
+def _write_state(attempt, **changes):
+    # The one controlled update of an attempt: its state fields and
+    # nothing else. The variant is never among them.
+    if not changes or not set(changes) <= _STATE_FIELDS:
+        raise ValueError("only the state fields of an ExamAttempt can change")
+    for name, value in changes.items():
+        setattr(attempt, name, value)
+    models.Model.save_base(attempt, update_fields=sorted(changes))
+
+
+def start_attempt(locked_session, attempt, started_at):
+    """Put a waiting attempt in progress: the paper is available to its
+    candidate from `started_at`, until the session's common deadline.
+    Called with the session row locked, after the release is stored."""
+    if attempt.state != ExamAttempt.State.WAITING:
+        raise ValueError(f"the attempt is {attempt.state}, not waiting")
+    deadline = paper_deadline(locked_session)
+    if deadline is None:
+        raise ValueError("the paper of the session is not released")
+    _write_state(
+        attempt, state=ExamAttempt.State.IN_PROGRESS, started_at=started_at, deadline=deadline
+    )
+    record_event(
+        locked_session,
+        actor=SYSTEM_ACTOR,
+        action="attempt.started",
+        target=("attempt", attempt.public_id),
+        details={"deadline": deadline.isoformat()},
+    )
+
+
+def end_due_attempts(locked_session, now):
+    """End every attempt of the session whose deadline has passed at
+    `now`, and return how many. The end is the deadline itself, whenever
+    the Node gets to it. Called with the session row locked."""
+    due = (
+        ExamAttempt.objects.select_for_update()
+        .filter(session=locked_session, state=ExamAttempt.State.IN_PROGRESS, deadline__lte=now)
+        .order_by("pk")
+    )
+    ended = 0
+    for attempt in due:
+        _write_state(
+            attempt,
+            state=ExamAttempt.State.ENDED,
+            ended_at=attempt.deadline,
+            end_reason=END_TIME_UP,
+        )
+        record_event(
+            locked_session,
+            actor=SYSTEM_ACTOR,
+            action="attempt.ended",
+            target=("attempt", attempt.public_id),
+            details={"reason": END_TIME_UP, "deadline": attempt.deadline.isoformat()},
+        )
+        ended += 1
+    return ended

@@ -2,8 +2,8 @@
 
 linuxlab.exam owns these models and nothing else writes them. Phase 2
 backlog E2 adds Exam and ExamVersion, E3 ExamSession and ExamCandidate,
-E4 ExamEvent, E6 ExamAttempt; responses, submissions and gradings arrive
-with their own tasks.
+E4 ExamEvent, E6 ExamAttempt, E7 the attempt's state and deadline;
+responses, submissions and gradings arrive with their own tasks.
 """
 
 from typing import ClassVar
@@ -98,11 +98,16 @@ class ExamSession(StableIdentityModel):
     is worth nothing in another (ADR-018 point 4). It is created through
     identity's public function and only read here.
 
-    Written through linuxlab.exam.sessions and linuxlab.exam.access only.
-    `state` moves forward only -- planned, open, closed -- and each move
-    has its ExamEvent. Candidates can sign in only while it is open
-    (ADR-018 point 2). `codes_issued_at` marks the moment the access codes
-    were issued, from which the roster is frozen.
+    Written through linuxlab.exam.sessions, linuxlab.exam.access and
+    linuxlab.exam.clock only. `state` moves forward only -- planned, open,
+    closed -- and each move has its ExamEvent. Candidates can sign in only
+    while it is open (ADR-018 point 2). `codes_issued_at` marks the moment
+    the access codes were issued, from which the roster is frozen.
+
+    Opening a session does not release its paper. `paper_released_at` is
+    the moment the paper was released, by command or at
+    `paper_release_scheduled_at`; no candidate receives a question before
+    it (requirement R13), and every deadline counts from it.
     """
 
     class State(models.TextChoices):
@@ -118,6 +123,8 @@ class ExamSession(StableIdentityModel):
     state = models.CharField(max_length=20, choices=State.choices, default=State.PLANNED)
     codes_issued_at = models.DateTimeField(null=True, blank=True)
     opened_at = models.DateTimeField(null=True, blank=True)
+    paper_release_scheduled_at = models.DateTimeField(null=True, blank=True)
+    paper_released_at = models.DateTimeField(null=True, blank=True)
     closed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -233,6 +240,12 @@ class ExamEvent(models.Model):
         raise ValueError("ExamEvent is append-only: an event is never deleted")
 
 
+_ATTEMPT_FIXED = (
+    "an ExamAttempt's variant is fixed at creation, and its state and deadline "
+    "change only through the services of linuxlab.exam.attempts"
+)
+
+
 class ExamAttemptQuerySet(models.QuerySet):
     """Blocks every bulk write path of ExamAttempt (the
     ImmutableArtifactQuerySet pattern). Reads are untouched."""
@@ -244,10 +257,10 @@ class ExamAttemptQuerySet(models.QuerySet):
         )
 
     def update(self, **kwargs):
-        raise ValueError("an ExamAttempt's variant is fixed at creation")
+        raise ValueError(_ATTEMPT_FIXED)
 
     def bulk_update(self, objs, fields, *args, **kwargs):
-        raise ValueError("an ExamAttempt's variant is fixed at creation")
+        raise ValueError(_ATTEMPT_FIXED)
 
     def delete(self):
         raise ValueError("an ExamAttempt is fixed at creation and is never deleted")
@@ -265,9 +278,20 @@ class ExamAttempt(StableIdentityModel):
     SHA-256 of the order alone (without the seed), by which two candidates'
     papers can be told apart.
 
-    linuxlab.exam.attempts.ensure_attempt() is the only writer; every
-    ordinary ORM write, update and delete is rejected here.
+    The variant never changes. `state`, `started_at`, `deadline`,
+    `ended_at` and `end_reason` do (ADR-017 points 1 and 6): an attempt
+    waits until the paper is released, is in progress until its deadline
+    -- a moment on the Node's clock, the only clock -- and then is ended.
+
+    linuxlab.exam.attempts is the only writer: ensure_attempt() creates
+    the row and its state functions move it. Every ordinary ORM write,
+    update and delete is rejected here.
     """
+
+    class State(models.TextChoices):
+        WAITING = "waiting", "Waiting for the paper"
+        IN_PROGRESS = "in_progress", "In progress"
+        ENDED = "ended", "Ended"
 
     session = models.ForeignKey(ExamSession, on_delete=models.PROTECT, related_name="attempts")
     candidate = models.OneToOneField(
@@ -275,6 +299,13 @@ class ExamAttempt(StableIdentityModel):
     )
     variant = models.JSONField()
     variant_signature = models.CharField(max_length=64)
+    state = models.CharField(max_length=20, choices=State.choices, default=State.WAITING)
+    # When the paper became available to this candidate.
+    started_at = models.DateTimeField(null=True, blank=True)
+    deadline = models.DateTimeField(null=True, blank=True)
+    ended_at = models.DateTimeField(null=True, blank=True)
+    # Why the attempt ended; "time_up" is the only reason so far.
+    end_reason = models.CharField(max_length=20, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     objects = models.Manager.from_queryset(ExamAttemptQuerySet)()
@@ -290,7 +321,7 @@ class ExamAttempt(StableIdentityModel):
                 "ExamAttempt cannot be created through ordinary application code; it "
                 "is created only when its candidate signs in"
             )
-        raise ValueError("an ExamAttempt's variant is fixed at creation")
+        raise ValueError(_ATTEMPT_FIXED)
 
     def delete(self, *args, **kwargs):
         raise ValueError("an ExamAttempt is fixed at creation and is never deleted")
