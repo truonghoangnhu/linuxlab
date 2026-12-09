@@ -4,18 +4,26 @@ ADR-017 point 1; ADR-018 points 1 and 4; requirements R08, R09, R10).
 Public service functions of linuxlab.exam. Identity is reached through
 its public functions only: the session's context and every role
 assignment are created there, and every permission question goes through
-identity.policies.can().
+linuxlab.identity.policies.
+
+Every function that changes a session takes the `actor` -- the account
+making the change -- refuses with PermissionDenied when the actor is not
+allowed, and writes the change and its ExamEvent in one transaction
+(ADR-017 point 7).
 """
 
 import csv
+import hashlib
 import io
 import re
 
+from django.core.exceptions import PermissionDenied
 from django.db import transaction
 
+from linuxlab.exam.events import record_event
 from linuxlab.exam.models import ExamCandidate, ExamSession
 from linuxlab.identity.models import RoleAssignment
-from linuxlab.identity.policies import can
+from linuxlab.identity.policies import can, granting_roles
 from linuxlab.identity.services import assign_role, create_learning_context
 
 EXAM_SESSION_CONTEXT_KIND = "exam_session"
@@ -53,9 +61,25 @@ class RosterError(ValueError):
         )
 
 
-def create_exam_session(*, exam_version, name):
+def _acting_role(actor, action, session):
+    """The role(s) under which `actor` may do `action` on the session, as
+    text for the event; PermissionDenied when there is none."""
+    roles = granting_roles(actor, action, resource=session, context=session.context)
+    if not roles:
+        raise PermissionDenied(f"{action} is not allowed for this account on this session")
+    return ",".join(roles)
+
+
+def create_exam_session(*, exam_version, name, actor):
     """A session that will sit exactly `exam_version`, with its own
-    context for staff roles and an empty roster."""
+    context for staff roles and an empty roster.
+
+    `actor` must be allowed to plan exams ("exam.plan") and becomes the
+    session's teacher, the one who plans its roster and staff.
+    """
+    planning_roles = granting_roles(actor, "exam.plan")
+    if not planning_roles:
+        raise PermissionDenied("exam.plan is not allowed for this account")
     if not isinstance(name, str):
         raise ValueError("session name must be text")  # noqa: TRY004
     name = name.strip()
@@ -63,9 +87,31 @@ def create_exam_session(*, exam_version, name):
         raise ValueError("session name must not be empty")
     if len(name) > _NAME_LIMIT:
         raise ValueError(f"session name is longer than {_NAME_LIMIT} characters")
+    teacher = RoleAssignment.Role.INSTRUCTOR
     with transaction.atomic():
         context = create_learning_context(kind=EXAM_SESSION_CONTEXT_KIND, name=name)
-        return ExamSession.objects.create(exam_version=exam_version, name=name, context=context)
+        session = ExamSession.objects.create(exam_version=exam_version, name=name, context=context)
+        record_event(
+            session,
+            actor=actor,
+            role=",".join(planning_roles),
+            action="session.created",
+            target=("session", session.public_id),
+            details={
+                "exam_public_id": str(exam_version.exam.public_id),
+                "exam_version": exam_version.version,
+            },
+        )
+        assign_role(account=actor, role=teacher, context=context)
+        record_event(
+            session,
+            actor=actor,
+            role=",".join(planning_roles),
+            action="staff.assigned",
+            target=("account", actor.public_id),
+            details={"role": teacher.value},
+        )
+        return session
 
 
 def _normalize_candidate_number(value):
@@ -125,16 +171,20 @@ def _clean_row(columns, cells):
     return fields, None
 
 
-def import_roster(session, data):
+def import_roster(session, data, *, actor):
     """Add the candidates of a roster file to the session. `data` is the
     file's content, as UTF-8 bytes or as text: CSV with the header
     candidate_number,display_name[,group_label][,external_ref].
 
     All or nothing: if any line is wrong, RosterError lists every problem
     with its line number and no candidate is stored. Returns the new
-    candidates in file order.
+    candidates in file order. The event records how many candidates were
+    added and the SHA-256 of the file, never a name or a number.
     """
-    reader = csv.reader(io.StringIO(_read_roster_text(data), newline=""))
+    role = _acting_role(actor, "exam.session.plan", session)
+    text = _read_roster_text(data)
+    file_sha256 = hashlib.sha256(data if isinstance(data, bytes) else data.encode("utf-8"))
+    reader = csv.reader(io.StringIO(text, newline=""))
     columns = _read_header(reader)
 
     rows = []
@@ -172,9 +222,18 @@ def import_roster(session, data):
         ]
         if errors:
             raise RosterError(errors)
-        return ExamCandidate.objects.bulk_create(
+        candidates = ExamCandidate.objects.bulk_create(
             [ExamCandidate(session=locked_session, **fields) for _, fields in rows]
         )
+        record_event(
+            locked_session,
+            actor=actor,
+            role=role,
+            action="roster.imported",
+            target=("session", locked_session.public_id),
+            details={"candidates": len(candidates), "file_sha256": file_sha256.hexdigest()},
+        )
+        return candidates
 
 
 def get_candidate(session, candidate_number):
@@ -186,14 +245,25 @@ def get_candidate(session, candidate_number):
     )
 
 
-def assign_session_staff(session, account, role):
+def assign_session_staff(session, account, role, *, actor):
     """Give `account` a staff role -- teacher, invigilator or school
     leader -- in this session and in no other."""
+    acting_role = _acting_role(actor, "exam.session.plan", session)
     if role not in SESSION_STAFF_ROLES:
         raise ValueError(
             f"role must be one of {[staff_role.value for staff_role in SESSION_STAFF_ROLES]}"
         )
-    return assign_role(account=account, role=role, context=session.context)
+    with transaction.atomic():
+        assignment = assign_role(account=account, role=role, context=session.context)
+        record_event(
+            session,
+            actor=actor,
+            role=acting_role,
+            action="staff.assigned",
+            target=("account", account.public_id),
+            details={"role": RoleAssignment.Role(role).value},
+        )
+        return assignment
 
 
 def session_allows(actor, action, session):

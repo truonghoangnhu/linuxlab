@@ -51,23 +51,34 @@ EXAM_SESSION_ACTIONS = frozenset().union(*_EXAM_SESSION_ROLE_ACTIONS.values())
 # Role -> actions it grants. Only actions actually required so far are
 # wired up; the remaining approved roles (ADR-012, spec 11.3) exist as
 # RoleAssignment.Role choices without speculative action sets.
+#
+# "exam.plan" -- creating exam sessions (ADR-018 point 5) -- is asked
+# before a session and its context exist, so it is an ordinary action: a
+# teacher holds it through a global assignment.
 ROLE_ACTIONS = {role: set(actions) for role, actions in _EXAM_SESSION_ROLE_ACTIONS.items()}
-ROLE_ACTIONS[_Role.INSTRUCTOR].add("learning.review")
+ROLE_ACTIONS[_Role.INSTRUCTOR] |= {"learning.review", "exam.plan"}
 
 
-def can(actor, action, resource=None, context=None):
+def granting_roles(actor, action, resource=None, context=None):
+    """The roles, as sorted role values, under which `actor` is allowed
+    `action` here; empty when the action is refused. A caller that records
+    who did something uses it to record in what role."""
     allowed_roles = {role for role, actions in ROLE_ACTIONS.items() if action in actions}
     if not allowed_roles:
-        return False
+        return []
 
     assignments = RoleAssignment.objects.filter(account=actor, role__in=allowed_roles)
     if action in EXAM_SESSION_ACTIONS:
         if context is None:
-            return False
+            return []
         assignments = assignments.filter(context=context)
     elif context is not None:
         assignments = assignments.filter(Q(context=context) | Q(context__isnull=True))
     else:
         assignments = assignments.filter(context__isnull=True)
 
-    return assignments.exists()
+    return sorted(set(assignments.values_list("role", flat=True)))
+
+
+def can(actor, action, resource=None, context=None):
+    return bool(granting_roles(actor, action, resource=resource, context=context))

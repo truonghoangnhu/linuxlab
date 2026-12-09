@@ -10,7 +10,7 @@ linuxlab.identity.policies, so a change of either shows up here.
 import pytest
 
 from linuxlab.identity.models import Account, LearningContext, RoleAssignment
-from linuxlab.identity.policies import EXAM_SESSION_ACTIONS, can
+from linuxlab.identity.policies import EXAM_SESSION_ACTIONS, can, granting_roles
 from linuxlab.identity.services import assign_role, create_learning_context
 
 pytestmark = pytest.mark.django_db
@@ -187,3 +187,39 @@ def test_assign_role_refuses_an_unknown_role(role):
 def test_assign_role_needs_an_account():
     with pytest.raises(ValueError, match="account"):
         assign_role(account=None, role=Role.INSTRUCTOR, context=None)
+
+
+# --- E4: who may plan exams at all, and under which role an action is allowed ----
+
+
+@pytest.mark.parametrize("role", list(Role))
+def test_only_a_teacher_assigned_globally_plans_exams(role):
+    """Creating a session happens before the session has a context, so
+    "exam.plan" is an ordinary action: a global assignment grants it."""
+    session = _session_context("Ca A")
+    globally = Account.objects.create_user(username="global")
+    in_session = Account.objects.create_user(username="local")
+    assign_role(account=globally, role=role, context=None)
+    assign_role(account=in_session, role=role, context=session)
+
+    assert can(globally, "exam.plan") is (role == Role.INSTRUCTOR)
+    # Being the teacher of one session does not let someone create others.
+    assert can(in_session, "exam.plan") is False
+
+
+def test_granting_roles_names_the_roles_under_which_an_action_is_allowed():
+    session = _session_context("Ca A")
+    other = _session_context("Ca B")
+    account = Account.objects.create_user(username="staff")
+    assign_role(account=account, role=Role.INSTRUCTOR, context=session)
+    assign_role(account=account, role=Role.EXAM_INVIGILATOR, context=session)
+    assign_role(account=account, role=Role.EXAM_SUPERVISOR, context=other)
+
+    assert granting_roles(account, "exam.report.view", context=session) == [
+        "exam_invigilator",
+        "instructor",
+    ]
+    assert granting_roles(account, "exam.session.open", context=session) == ["exam_invigilator"]
+    assert granting_roles(account, "exam.record.confirm", context=session) == []
+    assert granting_roles(account, "exam.record.confirm", context=other) == ["exam_supervisor"]
+    assert granting_roles(account, "no.such.action", context=session) == []

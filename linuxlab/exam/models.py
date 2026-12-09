@@ -1,9 +1,9 @@
 """Exam Engine models (spec section 14; ADR-017).
 
 linuxlab.exam owns these models and nothing else writes them. Phase 2
-backlog E2 adds Exam and ExamVersion, E3 ExamSession and ExamCandidate;
-attempts, responses, submissions, gradings and events arrive with their
-own tasks.
+backlog E2 adds Exam and ExamVersion, E3 ExamSession and ExamCandidate,
+E4 ExamEvent; attempts, responses, submissions and gradings arrive with
+their own tasks.
 """
 
 from typing import ClassVar
@@ -135,3 +135,81 @@ class ExamCandidate(StableIdentityModel):
                 name="unique_exam_candidate_number_per_session",
             ),
         ]
+
+
+class ExamEventQuerySet(models.QuerySet):
+    """Blocks every bulk write path of ExamEvent (the
+    ImmutableArtifactQuerySet pattern). Reads are untouched."""
+
+    def bulk_create(self, objs, *args, **kwargs):
+        raise ValueError(
+            "ExamEvent cannot be created through QuerySet.bulk_create(); "
+            "linuxlab.exam.events.record_event() is the only writer"
+        )
+
+    def update(self, **kwargs):
+        raise ValueError("ExamEvent is append-only: an event is never changed")
+
+    def bulk_update(self, objs, fields, *args, **kwargs):
+        raise ValueError("ExamEvent is append-only: an event is never changed")
+
+    def delete(self):
+        raise ValueError("ExamEvent is append-only: an event is never deleted")
+
+
+class ExamEvent(models.Model):
+    """The exam's own audit record (ADR-017 point 7; requirement R39): who,
+    in what role, did what to what, when by the Node's clock, from which
+    workstation and why.
+
+    Append-only. linuxlab.exam.events.record_event() is the only writer;
+    every ordinary ORM write, update and delete is rejected here. Within a
+    session, `sequence` runs from 1 without gaps and each event holds the
+    hash of the one before it, so a changed or missing event shows in
+    linuxlab.exam.events.verify_event_chain() and in any export.
+
+    Distributed identity is ExamSession.public_id + sequence. Actor and
+    target are named by kind and public_id only; no name or other personal
+    detail is stored in an event.
+    """
+
+    session = models.ForeignKey(ExamSession, on_delete=models.PROTECT, related_name="events")
+    sequence = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    occurred_at = models.DateTimeField()
+    actor_kind = models.CharField(max_length=20)
+    actor_public_id = models.UUIDField(null=True, blank=True)
+    role = models.CharField(max_length=100, blank=True, default="")
+    action = models.CharField(max_length=100)
+    target_kind = models.CharField(max_length=50, blank=True, default="")
+    target_public_id = models.UUIDField(null=True, blank=True)
+    workstation = models.CharField(max_length=100, blank=True, default="")
+    reason = models.TextField(blank=True, default="")
+    # The operation of ADR-016 this event was written in, when there is one.
+    operation_id = models.UUIDField(null=True, blank=True)
+    details = models.JSONField(default=dict)
+    previous_hash = models.CharField(max_length=64)
+    event_hash = models.CharField(max_length=64)
+
+    objects = models.Manager.from_queryset(ExamEventQuerySet)()
+
+    class Meta:
+        # _base_manager would otherwise be a bare, unguarded Manager
+        # (Task 09 corrective).
+        base_manager_name = "objects"
+        constraints: ClassVar[list[models.BaseConstraint]] = [
+            models.UniqueConstraint(
+                fields=["session", "sequence"], name="unique_exam_event_sequence_per_session"
+            ),
+            models.CheckConstraint(condition=Q(sequence__gte=1), name="exam_event_sequence_gte_1"),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self._state.adding:
+            raise ValueError(
+                "ExamEvent cannot be created through ordinary application code; "
+                "linuxlab.exam.events.record_event() is the only writer"
+            )
+        raise ValueError("ExamEvent is append-only: an event is never changed")
+
+    def delete(self, *args, **kwargs):
+        raise ValueError("ExamEvent is append-only: an event is never deleted")
