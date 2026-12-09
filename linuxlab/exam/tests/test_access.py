@@ -273,8 +273,7 @@ def test_a_candidate_signs_in_with_the_exam_number_and_the_code_of_the_session(s
     candidate = sign_in_candidate(session, "001", open_codes["001"], workstation="may-07")
 
     assert candidate.pk == get_candidate(session, "001").pk
-    event = _last_event(session)
-    assert event.action == "candidate.signed_in"
+    event = ExamEvent.objects.get(session=session, action="candidate.signed_in")
     assert (event.actor_kind, event.actor_public_id) == ("candidate", candidate.public_id)
     assert (event.target_kind, event.target_public_id) == ("candidate", candidate.public_id)
     assert event.workstation == "may-07"

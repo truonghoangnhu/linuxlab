@@ -84,6 +84,9 @@ class SingleChoiceProvider:
             ],
         }
 
+    def choice_ids(self, content):
+        return [option["id"] for option in content["options"]]
+
     def evaluate(self, content, answer_key, scoring, response):
         correct_option_id = answer_key["correct_option_id"]
         selected_option_id = response.get("selected_option_id") if isinstance(response, dict) else None
