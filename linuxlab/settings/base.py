@@ -40,6 +40,7 @@ INSTALLED_APPS = [
     "linuxlab.catalog",
     "linuxlab.sync",
     "linuxlab.ops",
+    "linuxlab.exam",
 ]
 
 MIDDLEWARE = [
