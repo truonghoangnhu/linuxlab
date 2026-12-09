@@ -19,6 +19,7 @@ import re
 
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
+from django.utils import timezone
 
 from linuxlab.exam.events import record_event
 from linuxlab.exam.models import ExamCandidate, ExamSession
@@ -49,6 +50,11 @@ _LIMITS = {"display_name": 200, "group_label": 100, "external_ref": 100}
 _CANDIDATE_NUMBER = re.compile(r"[A-Z0-9-]{1,20}")
 
 
+class SessionStateError(ValueError):
+    """The session is not in a state that allows the change: for example
+    its roster is frozen, or it is already closed."""
+
+
 class RosterError(ValueError):
     """A roster file was refused; nothing from it was stored. `errors` is
     a list of (line number in the file, message), in file order."""
@@ -61,7 +67,7 @@ class RosterError(ValueError):
         )
 
 
-def _acting_role(actor, action, session):
+def acting_role(actor, action, session):
     """The role(s) under which `actor` may do `action` on the session, as
     text for the event; PermissionDenied when there is none."""
     roles = granting_roles(actor, action, resource=session, context=session.context)
@@ -181,7 +187,7 @@ def import_roster(session, data, *, actor):
     candidates in file order. The event records how many candidates were
     added and the SHA-256 of the file, never a name or a number.
     """
-    role = _acting_role(actor, "exam.session.plan", session)
+    role = acting_role(actor, "exam.session.plan", session)
     text = _read_roster_text(data)
     file_sha256 = hashlib.sha256(data if isinstance(data, bytes) else data.encode("utf-8"))
     reader = csv.reader(io.StringIO(text, newline=""))
@@ -210,6 +216,13 @@ def import_roster(session, data, *, actor):
         # The session row is the mutex for its roster: two imports cannot
         # both pass the "already on the roster" check.
         locked_session = ExamSession.objects.select_for_update().get(pk=session.pk)
+        if (
+            locked_session.state != ExamSession.State.PLANNED
+            or locked_session.codes_issued_at is not None
+        ):
+            raise SessionStateError(
+                "the roster is frozen: access codes have been issued for this session"
+            )
         existing = set(
             ExamCandidate.objects.filter(
                 session=locked_session, candidate_number__in=seen
@@ -248,7 +261,7 @@ def get_candidate(session, candidate_number):
 def assign_session_staff(session, account, role, *, actor):
     """Give `account` a staff role -- teacher, invigilator or school
     leader -- in this session and in no other."""
-    acting_role = _acting_role(actor, "exam.session.plan", session)
+    actor_role = acting_role(actor, "exam.session.plan", session)
     if role not in SESSION_STAFF_ROLES:
         raise ValueError(
             f"role must be one of {[staff_role.value for staff_role in SESSION_STAFF_ROLES]}"
@@ -258,7 +271,7 @@ def assign_session_staff(session, account, role, *, actor):
         record_event(
             session,
             actor=actor,
-            role=acting_role,
+            role=actor_role,
             action="staff.assigned",
             target=("account", account.public_id),
             details={"role": RoleAssignment.Role(role).value},
@@ -270,3 +283,48 @@ def session_allows(actor, action, session):
     """Whether `actor` may do `action` on this session (the action table
     is in linuxlab.identity.policies)."""
     return can(actor, action, resource=session, context=session.context)
+
+
+def open_session(session, *, actor):
+    """Open the session: from now until it is closed, its candidates can
+    sign in (ADR-018 point 2). Releasing the paper is a separate, later
+    step. A session is opened once, after its access codes are issued."""
+    role = acting_role(actor, "exam.session.open", session)
+    with transaction.atomic():
+        locked_session = ExamSession.objects.select_for_update().get(pk=session.pk)
+        if locked_session.state != ExamSession.State.PLANNED:
+            raise SessionStateError(f"the session is {locked_session.state}, not planned")
+        if locked_session.codes_issued_at is None:
+            raise SessionStateError("the session has no access codes yet")
+        locked_session.state = ExamSession.State.OPEN
+        locked_session.opened_at = timezone.now()
+        locked_session.save(update_fields=["state", "opened_at"])
+        record_event(
+            locked_session,
+            actor=actor,
+            role=role,
+            action="session.opened",
+            target=("session", locked_session.public_id),
+        )
+        return locked_session
+
+
+def close_session(session, *, actor):
+    """Close an open session for good. From this moment no access code of
+    the session works and nobody is signed in to it any more."""
+    role = acting_role(actor, "exam.session.close", session)
+    with transaction.atomic():
+        locked_session = ExamSession.objects.select_for_update().get(pk=session.pk)
+        if locked_session.state != ExamSession.State.OPEN:
+            raise SessionStateError(f"the session is {locked_session.state}, not open")
+        locked_session.state = ExamSession.State.CLOSED
+        locked_session.closed_at = timezone.now()
+        locked_session.save(update_fields=["state", "closed_at"])
+        record_event(
+            locked_session,
+            actor=actor,
+            role=role,
+            action="session.closed",
+            target=("session", locked_session.public_id),
+        )
+        return locked_session

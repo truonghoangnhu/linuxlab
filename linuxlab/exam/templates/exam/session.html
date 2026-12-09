@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <title>{{ session.name }}</title>
+</head>
+<body>
+  <h1>{{ session.name }}</h1>
+  <dl>
+    <dt>Số báo danh</dt>
+    <dd>{{ candidate.candidate_number }}</dd>
+    <dt>Họ và tên</dt>
+    <dd>{{ candidate.display_name }}</dd>
+    {% if candidate.group_label %}
+      <dt>Lớp</dt>
+      <dd>{{ candidate.group_label }}</dd>
+    {% endif %}
+  </dl>
+  <p>Em đã đăng nhập. Hãy kiểm tra thông tin trên và chờ giám thị phát đề.</p>
+</body>
+</html>

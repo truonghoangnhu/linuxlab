@@ -1,0 +1,212 @@
+"""Candidate credentials and sign-in (Phase 2 backlog E5; ADR-018 point 2;
+requirement R11).
+
+A candidate's credential is the exam number plus an access code that
+belongs to one session. Only the code's hash is stored. It works while
+that session is open and at no other time; in another session it is just
+a wrong code.
+"""
+
+import datetime
+import secrets
+
+from django.conf import settings
+from django.contrib.auth.hashers import check_password, make_password
+from django.db import transaction
+from django.utils import timezone
+
+from linuxlab.exam.events import SYSTEM_ACTOR, record_event
+from linuxlab.exam.models import ExamCandidate, ExamSession
+from linuxlab.exam.sessions import SessionStateError, acting_role
+
+# 8 characters from an alphabet without look-alikes (no I, L, O, 0, 1).
+ACCESS_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+ACCESS_CODE_LENGTH = 8
+
+REFUSED_NOT_OPEN = "not_open"
+REFUSED_INVALID = "invalid"
+REFUSED_LOCKED = "locked"
+
+_REASON_LIMIT = 1000
+
+
+class SignInRefused(Exception):
+    """A sign-in was refused. `reason` is "not_open" (the session is not
+    open), "invalid" (the number and the code do not match -- which of the
+    two is never said) or "locked" (too many wrong codes; try later or ask
+    the invigilator)."""
+
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__(reason)
+
+
+def _new_code():
+    return "".join(secrets.choice(ACCESS_CODE_ALPHABET) for _ in range(ACCESS_CODE_LENGTH))
+
+
+def issue_access_codes(session, *, actor):
+    """Generate an access code for every candidate on the roster and
+    return [(candidate, plain code), ...] in exam-number order, for
+    printing the slips. This is the only time the plain codes exist: only
+    their hashes are stored, and the event records only how many.
+
+    Done once per session, by its teacher, while it is planned. From this
+    moment the roster is frozen.
+    """
+    role = acting_role(actor, "exam.session.plan", session)
+    with transaction.atomic():
+        locked_session = ExamSession.objects.select_for_update().get(pk=session.pk)
+        if locked_session.state != ExamSession.State.PLANNED:
+            raise SessionStateError(f"the session is {locked_session.state}, not planned")
+        if locked_session.codes_issued_at is not None:
+            raise SessionStateError("access codes have already been issued for this session")
+        candidates = list(
+            ExamCandidate.objects.filter(session=locked_session).order_by("candidate_number")
+        )
+        if not candidates:
+            raise SessionStateError("the roster is empty")
+        issued = []
+        for candidate in candidates:
+            code = _new_code()
+            candidate.access_code_hash = make_password(code)
+            issued.append((candidate, code))
+        ExamCandidate.objects.bulk_update(candidates, ["access_code_hash"])
+        locked_session.codes_issued_at = timezone.now()
+        locked_session.save(update_fields=["codes_issued_at"])
+        record_event(
+            locked_session,
+            actor=actor,
+            role=role,
+            action="access_codes.issued",
+            target=("session", locked_session.public_id),
+            details={"candidates": len(candidates)},
+        )
+        return issued
+
+
+def reissue_access_code(session, candidate, *, actor, reason):
+    """A new access code for one candidate -- a lost slip -- returned once.
+    The old code stops working and a sign-in lock is lifted. Done by the
+    session's invigilator, with a reason, before the session is closed."""
+    role = acting_role(actor, "exam.candidate.reissue_code", session)
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("a reason is required to reissue an access code")
+    reason = reason.strip()
+    if len(reason) > _REASON_LIMIT:
+        raise ValueError(f"the reason is longer than {_REASON_LIMIT} characters")
+    if candidate.session_id != session.pk:
+        raise ValueError("the candidate belongs to another session")
+    # Checked before any row is locked: issuing the codes locks the session
+    # and then its candidates, the other way round from below.
+    if ExamSession.objects.get(pk=session.pk).codes_issued_at is None:
+        raise SessionStateError("the session has no access codes yet")
+    with transaction.atomic():
+        # Candidate first, then session: the same order as a sign-in, so a
+        # candidate trying the old code at this moment cannot deadlock it.
+        locked_candidate = ExamCandidate.objects.select_for_update().get(pk=candidate.pk)
+        locked_session = ExamSession.objects.select_for_update().get(pk=session.pk)
+        if locked_session.state == ExamSession.State.CLOSED:
+            raise SessionStateError("the session is closed")
+        code = _new_code()
+        locked_candidate.access_code_hash = make_password(code)
+        locked_candidate.failed_sign_ins = 0
+        locked_candidate.locked_until = None
+        locked_candidate.save(update_fields=["access_code_hash", "failed_sign_ins", "locked_until"])
+        record_event(
+            locked_session,
+            actor=actor,
+            role=role,
+            action="access_code.reissued",
+            target=("candidate", locked_candidate.public_id),
+            reason=reason,
+        )
+        return code
+
+
+def _text(value):
+    return value.strip().upper() if isinstance(value, str) else ""
+
+
+def _is_open(session):
+    state = ExamSession.objects.filter(pk=session.pk).values_list("state", flat=True).first()
+    return state == ExamSession.State.OPEN
+
+
+def sign_in_candidate(session, candidate_number, access_code, *, workstation=""):
+    """Check a candidate's credential for this session and return the
+    candidate, or raise SignInRefused. A success is written to the event
+    log, and so is the moment a candidate gets locked.
+
+    The caller -- the check-in page -- binds the returned candidate to its
+    own server-side session; nothing here knows about browsers.
+    """
+    number = _text(candidate_number)
+    code = _text(access_code)
+    if not _is_open(session):
+        raise SignInRefused(REFUSED_NOT_OPEN)
+
+    refusal = None
+    with transaction.atomic():
+        candidate = (
+            ExamCandidate.objects.select_for_update()
+            .filter(session=session, candidate_number=number)
+            .first()
+        )
+        now = timezone.now()
+        if candidate is None:
+            # Spend the same hashing work as for a real candidate, so the
+            # answer does not come back faster for an unknown number.
+            make_password(code)
+            refusal = REFUSED_INVALID
+        elif candidate.locked_until is not None and now < candidate.locked_until:
+            refusal = REFUSED_LOCKED
+        elif not candidate.access_code_hash or not check_password(code, candidate.access_code_hash):
+            max_failures = settings.LINUXLAB_EXAM_SIGN_IN_MAX_FAILURES
+            lock_seconds = settings.LINUXLAB_EXAM_SIGN_IN_LOCK_SECONDS
+            candidate.failed_sign_ins += 1
+            refusal = REFUSED_INVALID
+            if candidate.failed_sign_ins >= max_failures:
+                candidate.failed_sign_ins = 0
+                candidate.locked_until = now + datetime.timedelta(seconds=lock_seconds)
+                refusal = REFUSED_LOCKED
+                record_event(
+                    session,
+                    actor=SYSTEM_ACTOR,
+                    action="candidate.sign_in_locked",
+                    target=("candidate", candidate.public_id),
+                    workstation=workstation,
+                    details={"failures": max_failures, "lock_seconds": lock_seconds},
+                )
+            candidate.save(update_fields=["failed_sign_ins", "locked_until"])
+        else:
+            # The session may have been closed while the code was being
+            # checked: look again, this time holding the session row.
+            locked_session = ExamSession.objects.select_for_update().get(pk=session.pk)
+            if locked_session.state != ExamSession.State.OPEN:
+                refusal = REFUSED_NOT_OPEN
+            else:
+                candidate.failed_sign_ins = 0
+                candidate.locked_until = None
+                candidate.save(update_fields=["failed_sign_ins", "locked_until"])
+                record_event(
+                    locked_session,
+                    actor=candidate,
+                    action="candidate.signed_in",
+                    target=("candidate", candidate.public_id),
+                    workstation=workstation,
+                )
+    # Raised outside the transaction, so that a counted failure and a lock
+    # stay written.
+    if refusal is not None:
+        raise SignInRefused(refusal)
+    return candidate
+
+
+def signed_in_candidate(session, candidate_public_id):
+    """The candidate a server-side session says is signed in, if that is
+    still true: the candidate is on this session's roster and the session
+    is open. None otherwise -- a sign-in dies with its session."""
+    if candidate_public_id is None or not _is_open(session):
+        return None
+    return ExamCandidate.objects.filter(session=session, public_id=candidate_public_id).first()

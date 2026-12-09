@@ -17,5 +17,8 @@ urlpatterns = [
     path("api/v1/learning/", include("linuxlab.learning.urls")),
     # Task 13: must precede wagtail_urls' catch-all page-serving route below.
     path("", include("linuxlab.sync.urls")),
+    # Phase 2 E5: exam session pages; like the learner routes above, ahead
+    # of wagtail_urls' catch-all.
+    path("", include("linuxlab.exam.urls")),
     path("", include(wagtail_urls)),
 ]
