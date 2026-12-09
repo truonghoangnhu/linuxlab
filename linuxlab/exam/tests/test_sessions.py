@@ -71,8 +71,26 @@ def exam_version():
     )
 
 
+def _teacher():
+    """The teacher who plans every session in these tests: allowed to plan
+    exams (a global Instructor), and so the teacher of each session they
+    create."""
+    account, created = Account.objects.get_or_create(username="giao-vien")
+    if created:
+        assign_role(account=account, role=Role.INSTRUCTOR, context=None)
+    return account
+
+
 def _session(exam_version, name="Ca sáng 10A1"):
-    return create_exam_session(exam_version=exam_version, name=name)
+    return create_exam_session(exam_version=exam_version, name=name, actor=_teacher())
+
+
+def _import(session, data):
+    return import_roster(session, data, actor=_teacher())
+
+
+def _assign(session, account, role):
+    return assign_session_staff(session, account, role, actor=_teacher())
 
 
 def _roster(count, start=1, group="10A1"):
@@ -110,7 +128,7 @@ def test_two_sessions_of_one_exam_version_have_separate_contexts(exam_version):
 @pytest.mark.parametrize("name", ["", "   ", "x" * 256, None, 3])
 def test_a_session_needs_a_name(exam_version, name):
     with pytest.raises(ValueError, match="name"):
-        create_exam_session(exam_version=exam_version, name=name)
+        create_exam_session(exam_version=exam_version, name=name, actor=_teacher())
 
     assert not ExamSession.objects.exists()
     assert not LearningContext.objects.exists()
@@ -122,7 +140,7 @@ def test_a_session_needs_a_name(exam_version, name):
 def test_a_group_of_45_candidates_is_read_from_a_roster_file(exam_version):
     session = _session(exam_version)
 
-    created = import_roster(session, _roster(45))
+    created = _import(session, _roster(45))
 
     assert len(created) == 45
     assert ExamCandidate.objects.filter(session=session).count() == 45
@@ -139,8 +157,8 @@ def test_a_group_of_45_candidates_is_read_from_a_roster_file(exam_version):
 def test_a_candidate_who_is_not_on_the_roster_is_not_found(exam_version):
     session = _session(exam_version, "Ca A")
     other = _session(exam_version, "Ca B")
-    import_roster(session, _roster(45))
-    import_roster(other, _roster(1, start=99))
+    _import(session, _roster(45))
+    _import(other, _roster(1, start=99))
 
     with pytest.raises(ObjectDoesNotExist):
         get_candidate(session, "046")
@@ -153,8 +171,8 @@ def test_a_candidate_who_is_not_on_the_roster_is_not_found(exam_version):
 def test_the_same_number_in_two_sessions_is_two_candidates(exam_version):
     first = _session(exam_version, "Ca A")
     second = _session(exam_version, "Ca B")
-    import_roster(first, _roster(1))
-    import_roster(second, _roster(1))
+    _import(first, _roster(1))
+    _import(second, _roster(1))
 
     assert get_candidate(first, "001").public_id != get_candidate(second, "001").public_id
 
@@ -162,17 +180,18 @@ def test_the_same_number_in_two_sessions_is_two_candidates(exam_version):
 def test_a_roster_candidate_is_neither_an_account_nor_a_learner(exam_version):
     session = _session(exam_version)
 
-    import_roster(session, _roster(45))
+    _import(session, _roster(45))
 
-    assert not Account.objects.exists()
+    # The only account is the teacher who imported the file.
+    assert list(Account.objects.values_list("username", flat=True)) == ["giao-vien"]
     assert not Learner.objects.exists()
 
 
 def test_optional_columns_may_be_left_out_or_empty(exam_version):
     session = _session(exam_version)
 
-    import_roster(session, "candidate_number,display_name\n001,Nguyễn Văn An\n")
-    import_roster(session, f"{HEADER}\n002,Trần Thị Bình,,\n")
+    _import(session, "candidate_number,display_name\n001,Nguyễn Văn An\n")
+    _import(session, f"{HEADER}\n002,Trần Thị Bình,,\n")
 
     assert (get_candidate(session, "001").group_label, get_candidate(session, "001").external_ref) == ("", "")
     assert (get_candidate(session, "002").group_label, get_candidate(session, "002").external_ref) == ("", "")
@@ -184,7 +203,7 @@ def test_a_file_saved_by_a_spreadsheet_is_accepted(exam_version):
     session = _session(exam_version)
     data = ("﻿" + HEADER + "\r\n a-01 , Nguyễn Văn An , 10A1 , \r\n\r\nA-02,Trần Thị Bình,10A1,HS2\r\n").encode()
 
-    import_roster(session, data)
+    _import(session, data)
 
     assert get_candidate(session, "A-01").display_name == "Nguyễn Văn An"
     assert get_candidate(session, "a-02").external_ref == "HS2"
@@ -193,8 +212,8 @@ def test_a_file_saved_by_a_spreadsheet_is_accepted(exam_version):
 def test_a_second_file_adds_to_the_roster(exam_version):
     session = _session(exam_version)
 
-    import_roster(session, _roster(20))
-    import_roster(session, _roster(25, start=21))
+    _import(session, _roster(20))
+    _import(session, _roster(25, start=21))
 
     assert ExamCandidate.objects.filter(session=session).count() == 45
 
@@ -202,7 +221,7 @@ def test_a_second_file_adds_to_the_roster(exam_version):
 def _refused(session, text):
     before = ExamCandidate.objects.count()
     with pytest.raises(RosterError) as refused:
-        import_roster(session, text)
+        _import(session, text)
     # All or nothing.
     assert ExamCandidate.objects.count() == before
     return refused.value
@@ -237,14 +256,14 @@ def test_a_bad_file_is_refused_whole_with_every_problem_and_its_line(exam_versio
 def test_a_short_row_is_accepted_when_only_optional_cells_are_missing(exam_version):
     session = _session(exam_version)
 
-    import_roster(session, f"{HEADER}\n007,Thiếu cột\n")
+    _import(session, f"{HEADER}\n007,Thiếu cột\n")
 
     assert get_candidate(session, "007").group_label == ""
 
 
 def test_a_number_already_on_the_roster_is_refused(exam_version):
     session = _session(exam_version)
-    import_roster(session, _roster(3))
+    _import(session, _roster(3))
 
     error = _refused(session, f"{HEADER}\n004,Mới,10A1,\n002,Đã có,10A1,\n")
 
@@ -300,8 +319,8 @@ def test_only_the_invigilator_assigned_to_a_session_acts_on_it(exam_version):
     session_b = _session(exam_version, "Ca B")
     assigned = _staff("giam-thi-a")
     other = _staff("giam-thi-b")
-    assign_session_staff(session_a, assigned, Role.EXAM_INVIGILATOR)
-    assign_session_staff(session_b, other, Role.EXAM_INVIGILATOR)
+    _assign(session_a, assigned, Role.EXAM_INVIGILATOR)
+    _assign(session_b, other, Role.EXAM_INVIGILATOR)
 
     assert session_allows(assigned, "exam.session.open", session_a) is True
     assert session_allows(assigned, "exam.session.open", session_b) is False
@@ -312,9 +331,9 @@ def test_only_the_invigilator_assigned_to_a_session_acts_on_it(exam_version):
 def test_teacher_invigilator_and_leader_each_get_their_own_actions(exam_version):
     session = _session(exam_version)
     teacher, invigilator, leader = _staff("gv"), _staff("gt"), _staff("ld")
-    assign_session_staff(session, teacher, Role.INSTRUCTOR)
-    assign_session_staff(session, invigilator, Role.EXAM_INVIGILATOR)
-    assign_session_staff(session, leader, Role.EXAM_SUPERVISOR)
+    _assign(session, teacher, Role.INSTRUCTOR)
+    _assign(session, invigilator, Role.EXAM_INVIGILATOR)
+    _assign(session, leader, Role.EXAM_SUPERVISOR)
 
     def allowed(account):
         actions = ["exam.session.plan", "exam.session.open", "exam.report.view", "exam.record.confirm"]
@@ -332,8 +351,8 @@ def test_assigning_staff_twice_keeps_one_assignment(exam_version):
     session = _session(exam_version)
     invigilator = _staff("gt")
 
-    assign_session_staff(session, invigilator, Role.EXAM_INVIGILATOR)
-    assign_session_staff(session, invigilator, Role.EXAM_INVIGILATOR)
+    _assign(session, invigilator, Role.EXAM_INVIGILATOR)
+    _assign(session, invigilator, Role.EXAM_INVIGILATOR)
 
     assert RoleAssignment.objects.filter(account=invigilator).count() == 1
     assert RoleAssignment.objects.get(account=invigilator).context_id == session.context_id
@@ -347,9 +366,9 @@ def test_only_exam_staff_roles_can_be_assigned_to_a_session(exam_version, role):
     account = _staff("ai-do")
 
     with pytest.raises(ValueError, match="role"):
-        assign_session_staff(session, account, role)
+        _assign(session, account, role)
 
-    assert not RoleAssignment.objects.exists()
+    assert not RoleAssignment.objects.filter(account=account).exists()
 
 
 def test_a_node_administrator_holds_no_exam_action(exam_version):
