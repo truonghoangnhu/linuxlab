@@ -21,8 +21,9 @@ from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.utils import timezone
 
+from linuxlab.exam.attempts import end_due_attempts
 from linuxlab.exam.events import record_event
-from linuxlab.exam.models import ExamCandidate, ExamSession
+from linuxlab.exam.models import ExamAttempt, ExamCandidate, ExamSession
 from linuxlab.identity.models import RoleAssignment
 from linuxlab.identity.policies import can, granting_roles
 from linuxlab.identity.services import assign_role, create_learning_context
@@ -311,14 +312,25 @@ def open_session(session, *, actor):
 
 def close_session(session, *, actor):
     """Close an open session for good. From this moment no access code of
-    the session works and nobody is signed in to it any more."""
+    the session works and nobody is signed in to it any more.
+
+    A session is not closed over a candidate who still has time: it is
+    refused while an attempt is in progress. Attempts whose time is
+    already up are ended first, in the same transaction."""
     role = acting_role(actor, "exam.session.close", session)
     with transaction.atomic():
         locked_session = ExamSession.objects.select_for_update().get(pk=session.pk)
         if locked_session.state != ExamSession.State.OPEN:
             raise SessionStateError(f"the session is {locked_session.state}, not open")
+        now = timezone.now()
+        in_progress = ExamAttempt.objects.filter(
+            session=locked_session, state=ExamAttempt.State.IN_PROGRESS, deadline__gt=now
+        ).count()
+        if in_progress:
+            raise SessionStateError(f"{in_progress} attempts of the session are still in progress")
+        end_due_attempts(locked_session, now)
         locked_session.state = ExamSession.State.CLOSED
-        locked_session.closed_at = timezone.now()
+        locked_session.closed_at = now
         locked_session.save(update_fields=["state", "closed_at"])
         record_event(
             locked_session,
