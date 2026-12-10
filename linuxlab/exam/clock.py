@@ -25,6 +25,7 @@ from linuxlab.exam.attempts import end_due_attempts, paper_deadline, start_attem
 from linuxlab.exam.events import SYSTEM_ACTOR, record_event
 from linuxlab.exam.models import ExamAttempt, ExamSession
 from linuxlab.exam.sessions import SessionStateError, acting_role
+from linuxlab.exam.signals import contact_is_overdue, mark_lost_contacts
 
 RELEASED_BY_COMMAND = "command"
 RELEASED_BY_SCHEDULE = "schedule"
@@ -122,6 +123,9 @@ def advance_clock(session, *, now=None):
     call, and how many attempts it ended. Safe to call at any moment and
     from many requests at once; when nothing is due it takes no lock.
 
+    The same look at the clock notes the candidates whose client has
+    fallen silent (linuxlab.exam.signals); that changes no attempt.
+
     A scheduled release counts from the set time (or from the opening of
     the session, if that came later), not from the moment of this call,
     so no deadline depends on which request arrived first.
@@ -133,7 +137,11 @@ def advance_clock(session, *, now=None):
     time_is_up = ExamAttempt.objects.filter(
         session=current, state=ExamAttempt.State.IN_PROGRESS, deadline__lte=now
     ).exists()
-    if not (time_is_up or _scheduled_release_is_due(current, now)):
+    if not (
+        time_is_up
+        or _scheduled_release_is_due(current, now)
+        or contact_is_overdue(current, now)
+    ):
         return False, 0
 
     with transaction.atomic():
@@ -150,6 +158,7 @@ def advance_clock(session, *, now=None):
         ended = 0
         if locked_session.state == ExamSession.State.OPEN:
             ended = end_due_attempts(locked_session, now)
+            mark_lost_contacts(locked_session, now)
         return released, ended
 
 
@@ -167,12 +176,15 @@ def advance_open_sessions(*, now=None):
 def remaining_seconds(attempt, *, now=None):
     """The time left to an attempt, in whole seconds, as the Node computes
     it -- the number a candidate's page counts down from. None while the
-    attempt waits for the paper; 0 once its time is up or it has ended. A
-    started second counts as a whole one."""
+    attempt waits for the paper; 0 once its time is up or it has ended.
+    While the attempt is paused it is what was left at the pause, and
+    stands still. A started second counts as a whole one."""
     if attempt.state == ExamAttempt.State.WAITING:
         return None
     if attempt.state == ExamAttempt.State.ENDED:
         return 0
+    if attempt.state == ExamAttempt.State.PAUSED:
+        now = attempt.paused_at
     now = now if now is not None else timezone.now()
     return max(0, math.ceil((attempt.deadline - now).total_seconds()))
 

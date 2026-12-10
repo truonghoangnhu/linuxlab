@@ -151,6 +151,16 @@ class ExamCandidate(StableIdentityModel):
     access_code_hash = models.CharField(max_length=255, blank=True, default="")
     failed_sign_ins = models.PositiveIntegerField(default=0)
     locked_until = models.DateTimeField(null=True, blank=True)
+    # The one client the candidate is signed in on (ADR-018 point 3): an
+    # identifier drawn at sign-in and held by that browser's server-side
+    # session. Empty before the first sign-in and after the invigilator
+    # allowed a move. Written only by linuxlab.exam.access.
+    active_client = models.UUIDField(null=True, blank=True)
+    # The last request of that client, and since when the Node counts the
+    # candidate as out of contact (ADR-020 point 2). Written only by
+    # linuxlab.exam.signals.
+    last_seen_at = models.DateTimeField(null=True, blank=True)
+    contact_lost_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -279,9 +289,12 @@ class ExamAttempt(StableIdentityModel):
     papers can be told apart.
 
     The variant never changes. `state`, `started_at`, `deadline`,
-    `ended_at` and `end_reason` do (ADR-017 points 1 and 6): an attempt
-    waits until the paper is released, is in progress until its deadline
-    -- a moment on the Node's clock, the only clock -- and then is ended.
+    `paused_at`, `ended_at` and `end_reason` do (ADR-017 points 1 and 6):
+    an attempt waits until the paper is released, is in progress until
+    its deadline -- a moment on the Node's clock, the only clock -- and
+    then is ended. An invigilator can move the deadline (extra time) and
+    can pause the attempt; while it is paused its time does not run
+    (ADR-020 point 7).
 
     linuxlab.exam.attempts is the only writer: ensure_attempt() creates
     the row and its state functions move it. Every ordinary ORM write,
@@ -291,6 +304,7 @@ class ExamAttempt(StableIdentityModel):
     class State(models.TextChoices):
         WAITING = "waiting", "Waiting for the paper"
         IN_PROGRESS = "in_progress", "In progress"
+        PAUSED = "paused", "Paused"
         ENDED = "ended", "Ended"
 
     session = models.ForeignKey(ExamSession, on_delete=models.PROTECT, related_name="attempts")
@@ -303,6 +317,8 @@ class ExamAttempt(StableIdentityModel):
     # When the paper became available to this candidate.
     started_at = models.DateTimeField(null=True, blank=True)
     deadline = models.DateTimeField(null=True, blank=True)
+    # Set while the attempt is paused: the time left is deadline - paused_at.
+    paused_at = models.DateTimeField(null=True, blank=True)
     ended_at = models.DateTimeField(null=True, blank=True)
     # Why the attempt ended: "submitted" by the candidate, or "time_up".
     end_reason = models.CharField(max_length=20, blank=True)

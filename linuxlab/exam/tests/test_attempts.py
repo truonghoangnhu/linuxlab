@@ -22,6 +22,7 @@ from linuxlab.assessment.services import (
 from linuxlab.exam import attempts
 from linuxlab.exam.access import SignInRefused, issue_access_codes, sign_in_candidate
 from linuxlab.exam.attempts import VARIANT_ALGORITHM, build_variant, get_attempt
+from linuxlab.exam.invigilation import allow_move
 from linuxlab.exam.models import ExamAttempt, ExamEvent
 from linuxlab.exam.services import create_exam, freeze_exam_version
 from linuxlab.exam.sessions import (
@@ -188,10 +189,16 @@ def test_the_variant_holds_no_question_text_and_no_answer_key(opened):
     assert "answer_key" not in text
 
 
-def test_coming_back_or_moving_to_another_machine_keeps_the_same_variant(opened):
+def test_moving_to_another_machine_keeps_the_same_variant(opened):
     session, codes = opened
     first = get_attempt(_sign_in(session, codes, "001"))
 
+    # One client at a time (E10): the invigilator allows the move.
+    allow_move(
+        get_candidate(session, "001"),
+        actor=Account.objects.get(username="giam-thi"),
+        reason="Máy M12 hỏng",
+    )
     again = get_attempt(sign_in_candidate(session, "001", codes["001"], workstation="may-12"))
 
     assert again.pk == first.pk

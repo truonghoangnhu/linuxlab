@@ -31,6 +31,7 @@ from linuxlab.exam.attempts import AttemptStateError, get_attempt, hand_in_attem
 from linuxlab.exam.clock import advance_clock, release_paper
 from linuxlab.exam.events import verify_event_chain
 from linuxlab.exam.grading import current_grading
+from linuxlab.exam.invigilation import allow_move
 from linuxlab.exam.models import (
     ExamAttempt,
     ExamEvent,
@@ -646,6 +647,11 @@ def _hand_in_url(session):
 
 
 def _sign_in(client, session, number, code):
+    """Sign the candidate in from a browser. The `running` fixture has
+    signed everybody in already, without one: a candidate has one client
+    at a time (E10), so the browser is the machine they were moved to."""
+    invigilator = Account.objects.get(username="giam-thi")
+    allow_move(get_candidate(session, number), actor=invigilator, reason="đổi máy")
     url = reverse("exam-check-in", kwargs={"session_public_id": session.public_id})
     return client.post(url, {"candidate_number": number, "access_code": code})
 

@@ -114,6 +114,11 @@ LINUXLAB_CAN_CONDUCT_EXAMS = False
 LINUXLAB_EXAM_SIGN_IN_MAX_FAILURES = 5
 LINUXLAB_EXAM_SIGN_IN_LOCK_SECONDS = 300
 
+# ADR-020 point 2: a candidate whose exam page has sent nothing for this
+# long while their attempt is in progress is shown to the invigilator as
+# out of contact. The page asks the Node for the time every 15 seconds.
+LINUXLAB_EXAM_CONTACT_LOST_SECONDS = 30
+
 # Task 14: Node -> Central event sync configuration. Sync-enablement is
 # per-Node-instance runtime configuration (not a fixed profile capability
 # like LINUXLAB_CAN_*), so it is read from the environment with a safe
