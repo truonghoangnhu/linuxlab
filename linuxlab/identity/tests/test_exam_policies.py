@@ -32,6 +32,7 @@ ALL_ACTIONS = {
     "exam.dossier.export",
     "exam.record.confirm",
     "exam.grading.regrade",
+    "exam.workstation.register",
 }
 
 # role -> the exam session actions it grants; every other cell is a refusal.
@@ -41,9 +42,11 @@ EXPECTED = {
         "exam.session.view",
         "exam.report.view",
         "exam.grading.regrade",
+        "exam.workstation.register",
     },
     Role.EXAM_INVIGILATOR: {
         "exam.session.view",
+        "exam.workstation.register",
         "exam.session.open",
         "exam.candidate.reissue_code",
         "exam.paper.release",

@@ -59,7 +59,9 @@ class ClientRevoked(Exception):
     on: the invigilator allowed a move to another machine after it."""
 
 
-def _new_code():
+def new_access_code():
+    """A fresh access code -- for a candidate here, for a staff member in
+    linuxlab.exam.staff."""
     return "".join(secrets.choice(ACCESS_CODE_ALPHABET) for _ in range(ACCESS_CODE_LENGTH))
 
 
@@ -86,7 +88,7 @@ def issue_access_codes(session, *, actor):
             raise SessionStateError("the roster is empty")
         issued = []
         for candidate in candidates:
-            code = _new_code()
+            code = new_access_code()
             candidate.access_code_hash = make_password(code)
             issued.append((candidate, code))
         ExamCandidate.objects.bulk_update(candidates, ["access_code_hash"])
@@ -126,7 +128,7 @@ def reissue_access_code(session, candidate, *, actor, reason):
         locked_session = ExamSession.objects.select_for_update().get(pk=session.pk)
         if locked_session.state == ExamSession.State.CLOSED:
             raise SessionStateError("the session is closed")
-        code = _new_code()
+        code = new_access_code()
         locked_candidate.access_code_hash = make_password(code)
         locked_candidate.failed_sign_ins = 0
         locked_candidate.locked_until = None
@@ -223,6 +225,7 @@ def sign_in_candidate(session, candidate_number, access_code, *, workstation="")
                 candidate.failed_sign_ins = 0
                 candidate.locked_until = None
                 candidate.active_client = uuid.uuid4()
+                candidate.workstation = workstation
                 record_event(
                     locked_session,
                     actor=candidate,
@@ -232,7 +235,13 @@ def sign_in_candidate(session, candidate_number, access_code, *, workstation="")
                 )
                 changed = contact_made(locked_session, candidate, now)
                 candidate.save(
-                    update_fields=["failed_sign_ins", "locked_until", "active_client", *changed]
+                    update_fields=[
+                        "failed_sign_ins",
+                        "locked_until",
+                        "active_client",
+                        "workstation",
+                        *changed,
+                    ]
                 )
                 # The candidate's one attempt, with its own variant, exists
                 # from the first sign-in; a later one resumes it (E6).
@@ -261,15 +270,16 @@ def _same_client(candidate, client_id):
         return False
 
 
-def signed_in_candidate(session, candidate_public_id, client_id):
+def signed_in_candidate(session, candidate_public_id, client_id, *, workstation=""):
     """The candidate a server-side session says is signed in, if that is
     still true: the candidate is on this session's roster, the session is
     open, and `client_id` is the client the candidate is signed in on.
 
     None when nobody is signed in -- a sign-in dies with its session. A
     request from a client that is not the candidate's any more is refused
-    and recorded (ADR-018 point 3): ClientRevoked. The caller then forgets
-    its sign-in, so the refusal is recorded once per client that was left.
+    and recorded (ADR-018 point 3), with the label of the workstation it
+    came from: ClientRevoked. The caller then forgets its sign-in, so the
+    refusal is recorded once per client that was left.
     """
     if candidate_public_id is None or not _is_open(session):
         return None
@@ -282,6 +292,7 @@ def signed_in_candidate(session, candidate_public_id, client_id):
             actor=SYSTEM_ACTOR,
             action="client.revoked_request_refused",
             target=("candidate", candidate.public_id),
+            workstation=workstation,
         )
         raise ClientRevoked
     return candidate

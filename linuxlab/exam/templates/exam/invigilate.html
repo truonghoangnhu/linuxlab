@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <title>Giám thị: {{ session.name }}</title>
+</head>
+<body>
+  <h1>{{ session.name }}</h1>
+  <form method="post" action="{{ sign_out_url }}">
+    {% csrf_token %}
+    <p>Cán bộ: <strong>{{ staff_name }}</strong> <button type="submit">Đăng xuất</button></p>
+  </form>
+
+  {% for message in messages %}<p role="alert">{{ message }}</p>{% endfor %}
+
+  <div id="linuxlab-exam-board" data-board-url="{{ board_url }}">
+    {% include "exam/_board.html" %}
+  </div>
+  <p>
+    Cột “Tín hiệu rời cửa sổ” và dòng “Mất liên lạc” là tín hiệu do máy ghi nhận,
+    không phải bằng chứng gian lận. Việc nhắc nhở, tạm dừng hay xử lý khác do cán bộ quyết định.
+  </p>
+
+  {% if can_command %}
+    <h2>Lệnh cho cả ca</h2>
+    <form method="post" action="{{ command_url }}">
+      {% csrf_token %}
+      <button type="submit" name="command" value="open">Mở ca</button>
+      <button type="submit" name="command" value="release">Phát đề</button>
+      <button type="submit" name="command" value="close">Đóng ca</button>
+    </form>
+
+    <h2>Lệnh cho một thí sinh</h2>
+    <form method="post" action="{{ command_url }}">
+      {% csrf_token %}
+      <p>
+        <label for="candidate">Số báo danh</label>
+        <select id="candidate" name="candidate" required>
+          {% for row in board.rows %}
+            <option value="{{ row.candidate_number }}">{{ row.candidate_number }} · {{ row.display_name }}</option>
+          {% endfor %}
+        </select>
+      </p>
+      <p>
+        <label for="reason">Lý do (bắt buộc với bù giờ, tạm dừng, đổi máy)</label>
+        <input id="reason" name="reason" size="60" maxlength="1000" autocomplete="off">
+      </p>
+      <p>
+        <label for="minutes">Số phút bù</label>
+        <input id="minutes" name="minutes" type="number" min="1" max="180">
+        <button type="submit" name="command" value="extend_time">Bù giờ</button>
+      </p>
+      <p>
+        <button type="submit" name="command" value="pause">Tạm dừng</button>
+        <button type="submit" name="command" value="resume">Cho làm tiếp</button>
+        <button type="submit" name="command" value="allow_move">Cho đổi máy</button>
+      </p>
+    </form>
+    <p><a href="{{ workstation_url }}">Đăng ký máy đang ngồi làm máy trạm</a></p>
+  {% endif %}
+
+  <script>
+    (function () {
+      // The board is asked for again every few seconds; the forms below
+      // it are left alone, so a reason being typed is not lost.
+      var board = document.getElementById("linuxlab-exam-board");
+      window.setInterval(function () {
+        fetch(board.dataset.boardUrl, { credentials: "same-origin", cache: "no-store" })
+          .then(function (response) {
+            if (response.status === 403) {
+              window.location.reload();
+              return null;
+            }
+            return response.ok ? response.text() : null;
+          })
+          .then(function (html) {
+            if (html !== null) {
+              board.innerHTML = html;
+            }
+          })
+          .catch(function () {
+            // The Node cannot be reached right now: ask again.
+          });
+      }, 3000);
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,48 @@
+<p>
+  Ca: <strong>{{ board.session.state_label }}</strong>.
+  {% if board.session.paper_released %}
+    Đã phát đề lúc {{ board.session.paper_released_at|date:"H:i:s" }}.
+  {% elif board.session.paper_release_scheduled_at %}
+    Đề sẽ tự phát lúc {{ board.session.paper_release_scheduled_at|date:"H:i:s" }}.
+  {% else %}
+    Chưa phát đề.
+  {% endif %}
+</p>
+<table border="1" cellpadding="4">
+  <thead>
+    <tr>
+      <th>SBD</th>
+      <th>Họ và tên</th>
+      <th>Máy</th>
+      <th>Trạng thái</th>
+      <th>Còn lại</th>
+      <th>Đã trả lời</th>
+      <th>Liên lạc</th>
+      <th>Tín hiệu rời cửa sổ</th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in board.rows %}
+      <tr>
+        <td>{{ row.candidate_number }}</td>
+        <td>{{ row.display_name }}</td>
+        <td>{{ row.workstation }}{% if row.moving %} (được đổi máy, chờ đăng nhập lại){% endif %}</td>
+        <td>{{ row.status_label }}</td>
+        <td>{{ row.clock }}</td>
+        <td>{% if row.status != "not_signed_in" %}{{ row.answered }}/{{ row.questions }}{% endif %}</td>
+        <td>
+          {% if row.contact_lost %}
+            <strong>Mất liên lạc từ {{ row.last_seen_at|date:"H:i:s" }}</strong>
+          {% endif %}
+        </td>
+        <td>
+          {% if row.left_page %}
+            {{ row.left_page }} lần, gần nhất {{ row.last_left_page_at|date:"H:i:s" }}{% if row.away_now %}, <strong>hiện chưa trở lại</strong>{% endif %}
+          {% endif %}
+        </td>
+        <td><a href="{{ row.history_url }}">Lịch sử xử lý</a></td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>

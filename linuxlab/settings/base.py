@@ -119,6 +119,15 @@ LINUXLAB_EXAM_SIGN_IN_LOCK_SECONDS = 300
 # out of contact. The page asks the Node for the time every 15 seconds.
 LINUXLAB_EXAM_CONTACT_LOST_SECONDS = 30
 
+# ADR-018 point 4: a staff access code belongs to one session and its
+# window. The window stays open this many days after the session is
+# closed, for looking at its record, and then the code is refused.
+LINUXLAB_EXAM_STAFF_ACCESS_DAYS_AFTER_CLOSE = 7
+
+# ADR-020 point 3: how long the registration cookie of a workstation
+# lasts. A machine is registered once, not before every session.
+LINUXLAB_EXAM_WORKSTATION_COOKIE_DAYS = 365
+
 # Task 14: Node -> Central event sync configuration. Sync-enablement is
 # per-Node-instance runtime configuration (not a fixed profile capability
 # like LINUXLAB_CAN_*), so it is read from the environment with a safe

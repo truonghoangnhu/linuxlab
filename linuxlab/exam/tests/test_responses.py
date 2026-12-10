@@ -480,7 +480,7 @@ def test_the_paper_has_a_choice_to_tick_for_every_option_and_no_key(client, at_w
 
 
 def test_saved_answers_are_on_the_page_again_after_a_reload_or_on_another_machine(
-    client, at_work, invigilator
+    client, at_work, invigilator, register_machine
 ):
     session, codes = at_work
     attempt = _attempt(session)
@@ -499,7 +499,7 @@ def test_saved_answers_are_on_the_page_again_after_a_reload_or_on_another_machin
 
     assert shows_the_answers(client)  # a reload
     # Another machine, once the invigilator has allowed the move (E10).
-    other_machine = client.__class__()
+    other_machine = register_machine(client.__class__(), "M31")
     allow_move(get_candidate(session, "001"), actor=invigilator, reason="Máy M12 hỏng")
     _sign_in(other_machine, session, "001", codes["001"])
     assert shows_the_answers(other_machine)

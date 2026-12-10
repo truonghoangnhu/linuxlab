@@ -663,9 +663,9 @@ def test_a_paused_candidate_sees_that_and_no_question(client, opened, invigilato
     assert (save.status_code, save.json()["reason"]) == (409, "not_in_progress")
 
 
-def test_a_second_machine_is_told_to_call_the_invigilator(client, opened):
+def test_a_second_machine_is_told_to_call_the_invigilator(client, opened, register_machine):
     session, codes = opened
-    second = client.__class__()
+    second = register_machine(client.__class__(), "M02")
     _sign_in(client, session, "001", codes["001"])
 
     response = _sign_in(second, session, "001", codes["001"])
@@ -689,10 +689,10 @@ def test_the_machine_the_candidate_is_signed_in_on_is_not_a_second_machine(clien
 
 
 def test_after_a_move_the_new_machine_shows_the_saved_answers_and_the_old_one_is_shut_out(
-    client, opened, invigilator
+    client, opened, invigilator, register_machine
 ):
     session, codes = opened
-    new_machine = client.__class__()
+    new_machine = register_machine(client.__class__(), "M31")
     _sign_in(client, session, "001", codes["001"])
     release_paper(session, actor=invigilator)
     question = _question(_attempt(session))

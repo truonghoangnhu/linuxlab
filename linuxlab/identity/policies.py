@@ -13,6 +13,8 @@ _Role = RoleAssignment.Role
 #   access code, releases the paper, grants extra time, moves a candidate
 #   to another workstation, pauses, collects, closes it, reads reports,
 #   exports the dossier;
+# - either of the two registers the workstations of the room (ADR-020
+#   point 3);
 # - the school leader (ExamSupervisor) reads the session, its reports and
 #   its record and confirms the record, and changes nothing.
 #
@@ -24,9 +26,11 @@ _EXAM_SESSION_ROLE_ACTIONS = {
         "exam.session.view",
         "exam.report.view",
         "exam.grading.regrade",
+        "exam.workstation.register",
     },
     _Role.EXAM_INVIGILATOR: {
         "exam.session.view",
+        "exam.workstation.register",
         "exam.session.open",
         "exam.candidate.reissue_code",
         "exam.paper.release",

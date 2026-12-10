@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <title>Lịch sử xử lý: {{ candidate.candidate_number }}</title>
+</head>
+<body>
+  <h1>Lịch sử xử lý</h1>
+  <p>
+    {{ session.name }} · Số báo danh {{ candidate.candidate_number }} · {{ candidate.display_name }}
+  </p>
+  <p><a href="{{ screen_url }}">Về màn hình giám thị</a></p>
+  <table border="1" cellpadding="4">
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>Thời điểm</th>
+        <th>Sự việc</th>
+        <th>Người thực hiện</th>
+        <th>Máy</th>
+        <th>Lý do, chi tiết</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for entry in history %}
+        <tr>
+          <td>{{ entry.sequence }}</td>
+          <td>{{ entry.occurred_at|date:"d/m/Y H:i:s" }}</td>
+          <td>{{ entry.action_label }}</td>
+          <td>{{ entry.actor_label }}</td>
+          <td>{{ entry.workstation }}</td>
+          <td>{{ entry.reason }}{% if entry.reason and entry.note %} · {% endif %}{{ entry.note }}</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p>
+    Các dòng “Tín hiệu từ trang làm bài”, “Mất liên lạc” và “Từ chối…” là tín hiệu do máy ghi nhận,
+    không phải bằng chứng gian lận.
+  </p>
+</body>
+</html>

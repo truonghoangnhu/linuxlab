@@ -1,3 +1,5 @@
+import uuid
+
 from django.db import transaction
 
 from linuxlab.identity.models import Account, Learner, LearningContext, RoleAssignment
@@ -43,6 +45,34 @@ def assign_role(*, account, role, context):
         if existing is not None:
             return existing
         return RoleAssignment.objects.create(account=account, role=role, context=context)
+
+
+def role_holders(context):
+    """The accounts that hold a role in exactly this context, each with
+    the sorted values of its roles there, in a stable order. A global
+    assignment is not one in a context."""
+    if context is None:
+        raise ValueError("context is required")
+    holders = {}
+    assignments = (
+        RoleAssignment.objects.filter(context=context).select_related("account").order_by("account_id")
+    )
+    for assignment in assignments:
+        _, roles = holders.setdefault(assignment.account_id, (assignment.account, set()))
+        roles.add(assignment.role)
+    return [(account, sorted(roles)) for account, roles in holders.values()]
+
+
+def get_account(public_id):
+    """The account with this public_id, or None -- also for anything that
+    is not a UUID."""
+    if public_id is None:
+        return None
+    try:
+        public_id = uuid.UUID(str(public_id))
+    except ValueError:
+        return None
+    return Account.objects.filter(public_id=public_id).first()
 
 
 def ensure_learner(account):

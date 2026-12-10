@@ -569,9 +569,11 @@ def test_before_the_release_no_request_of_a_candidate_returns_question_content(c
         assert "phương án" not in body
 
 
-def test_after_the_release_every_signed_in_candidate_sees_their_paper(client, opened, invigilator):
+def test_after_the_release_every_signed_in_candidate_sees_their_paper(
+    client, opened, invigilator, register_machine
+):
     session, codes = opened
-    other = client.__class__()
+    other = register_machine(client.__class__(), "M02")
     _sign_in(client, session, "001", codes["001"])
     _sign_in(other, session, "002", codes["002"])
 

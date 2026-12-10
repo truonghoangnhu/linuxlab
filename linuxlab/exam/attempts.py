@@ -264,7 +264,7 @@ def resume(locked_attempt, resumed_at):
     return paused_for
 
 
-def _end_attempt(locked_session, attempt, *, reason, ended_at, actor, details):
+def _end_attempt(locked_session, attempt, *, reason, ended_at, actor, details, workstation=""):
     # The one way an attempt ends: its state, its event, and -- in the
     # same transaction -- its sealed and graded submission (ADR-017
     # point 5).
@@ -274,6 +274,7 @@ def _end_attempt(locked_session, attempt, *, reason, ended_at, actor, details):
         actor=actor,
         action="attempt.ended",
         target=("attempt", attempt.public_id),
+        workstation=workstation,
         details=details,
     )
     return seal_attempt(locked_session, attempt)
@@ -302,10 +303,11 @@ def end_due_attempts(locked_session, now):
     return ended
 
 
-def hand_in_attempt(attempt, *, now=None):
+def hand_in_attempt(attempt, *, now=None, workstation=""):
     """The candidate hands in: the attempt ends now and is sealed, and its
     ExamSubmission is returned. From this moment no answer of the attempt
-    can change.
+    can change. `workstation` is the label of the machine it was handed
+    in from, for the event log.
 
     An attempt is sealed once. Handing in again returns the submission
     that exists; a hand-in that arrives at or after the deadline gets the
@@ -331,4 +333,5 @@ def hand_in_attempt(attempt, *, now=None):
             ended_at=now,
             actor=locked_attempt.candidate,
             details={"reason": END_SUBMITTED},
+            workstation=workstation,
         )
