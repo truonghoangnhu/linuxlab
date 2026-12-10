@@ -24,21 +24,33 @@
       Thời gian còn lại:
       <strong id="linuxlab-exam-clock" data-remaining-seconds="{{ remaining_seconds }}"></strong>
     </p>
-    {% for section in paper.sections %}
-      <section>
-        {% for question in section.questions %}
-          <article>
-            <h2>Câu {{ question.number }}</h2>
-            <p>{{ question.prompt }}</p>
-            <ol type="A">
-              {% for choice in question.choices %}
-                <li>{{ choice.text }}</li>
-              {% endfor %}
-            </ol>
-          </article>
-        {% endfor %}
-      </section>
-    {% endfor %}
+    <form id="linuxlab-exam-paper" data-responses-url="{{ responses_url }}">
+      {% csrf_token %}
+      <p id="linuxlab-exam-save-status" role="status"></p>
+      {% for section in paper.sections %}
+        <section>
+          {% for question in section.questions %}
+            <article>
+              <h2>
+                Câu {{ question.number }}
+                <small data-saved-for="{{ question.question_public_id }}">{% if question.answered %}Đã lưu{% endif %}</small>
+              </h2>
+              <p>{{ question.prompt }}</p>
+              <ol type="A">
+                {% for choice in question.choices %}
+                  <li>
+                    <label>
+                      <input type="radio" name="{{ question.question_public_id }}" value="{{ choice.id }}"{% if choice.selected %} checked{% endif %}>
+                      {{ choice.text }}
+                    </label>
+                  </li>
+                {% endfor %}
+              </ol>
+            </article>
+          {% endfor %}
+        </section>
+      {% endfor %}
+    </form>
   {% else %}
     <p>Đã hết giờ làm bài. Bài làm của em đã được thu.</p>
   {% endif %}
@@ -92,6 +104,134 @@
 
       if (state === "ended") {
         return;
+      }
+
+      // Answers are saved one by one, in the order they were given. Each
+      // save has an identifier of its own and is repeated until the Node
+      // confirms it, so a flaky LAN neither loses an answer nor lets an
+      // old one take the place of a newer one. "Đã lưu" is shown only
+      // after the Node has said so.
+      var paper = document.getElementById("linuxlab-exam-paper");
+      if (paper) {
+        var queue = [];
+        var sending = false;
+        var stopped = false;
+        var saveStatus = document.getElementById("linuxlab-exam-save-status");
+        var csrfToken = paper.querySelector("[name=csrfmiddlewaretoken]").value;
+
+        // crypto.randomUUID needs HTTPS; getRandomValues also works over
+        // the plain HTTP of a lab LAN.
+        var newSaveId = function () {
+          var bytes = new Uint8Array(16);
+          window.crypto.getRandomValues(bytes);
+          bytes[6] = (bytes[6] & 0x0f) | 0x40;
+          bytes[8] = (bytes[8] & 0x3f) | 0x80;
+          var hex = Array.prototype.map.call(bytes, function (value) {
+            return (value < 16 ? "0" : "") + value.toString(16);
+          }).join("");
+          return [
+            hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)
+          ].join("-");
+        };
+
+        var mark = function (question, text) {
+          var label = paper.querySelector('[data-saved-for="' + question + '"]');
+          if (label) {
+            label.textContent = text;
+          }
+        };
+
+        var waitingFor = function (question) {
+          return queue.some(function (save) { return save.question_public_id === question; });
+        };
+
+        var showQueue = function (unreachable) {
+          if (queue.length === 0) {
+            saveStatus.textContent = "Mọi câu trả lời đã được lưu.";
+          } else if (unreachable) {
+            saveStatus.textContent = "Chưa nối được tới máy chủ. Em cứ làm tiếp: " +
+              queue.length + " câu trả lời đang chờ lưu.";
+          } else {
+            saveStatus.textContent = "Đang lưu…";
+          }
+        };
+
+        var pump = function () {
+          if (sending || stopped || queue.length === 0) {
+            return;
+          }
+          sending = true;
+          var save = queue[0];
+          var controller = window.AbortController ? new AbortController() : null;
+          var timer = controller ? window.setTimeout(function () { controller.abort(); }, 8000) : null;
+          var finish = function (delay, unreachable) {
+            if (timer) {
+              window.clearTimeout(timer);
+            }
+            sending = false;
+            showQueue(unreachable);
+            window.setTimeout(pump, delay);
+          };
+
+          fetch(paper.dataset.responsesUrl, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json", "X-CSRFToken": csrfToken },
+            body: JSON.stringify(save),
+            signal: controller ? controller.signal : undefined
+          })
+            .then(function (response) {
+              if (response.status === 200) {
+                return response.json().then(function (answer) {
+                  if (!answer.saved) {
+                    finish(2000, true);
+                    return;
+                  }
+                  queue.shift();
+                  if (!waitingFor(save.question_public_id)) {
+                    mark(save.question_public_id, "Đã lưu");
+                  }
+                  finish(0, false);
+                });
+              }
+              if (response.status === 409 || response.status === 403) {
+                // The attempt takes no answers now, or the sign-in is
+                // gone: the page has to be asked for again.
+                stopped = true;
+                window.location.reload();
+                return null;
+              }
+              if (response.status === 400) {
+                queue.shift();
+                mark(save.question_public_id, "Không lưu được");
+                finish(0, false);
+                return null;
+              }
+              finish(2000, true);
+              return null;
+            })
+            .catch(function () {
+              finish(2000, true);
+            });
+        };
+
+        paper.addEventListener("submit", function (event) {
+          event.preventDefault();
+        });
+        paper.addEventListener("change", function (event) {
+          var input = event.target;
+          if (!input || input.type !== "radio") {
+            return;
+          }
+          queue.push({
+            question_public_id: input.name,
+            value: { selected_option_id: input.value },
+            save_id: newSaveId()
+          });
+          mark(input.name, "Đang lưu…");
+          showQueue(false);
+          pump();
+        });
       }
       if (clock) {
         show();

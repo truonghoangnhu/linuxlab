@@ -140,6 +140,15 @@ def question_choice_ids(question_public_id, version, registry):
     return list(provider.choice_ids(question_version.content))
 
 
+def validate_question_response(question_public_id, version, response, registry):
+    """Raise ValueError unless `response` is a well-formed response to a
+    published question version (see QuestionProvider.validate_response).
+    Says nothing about whether the response is right."""
+    question_version = get_question_version(question_public_id, version)
+    provider = registry.get(question_version.type_key)
+    provider.validate_response(question_version.content, response)
+
+
 def serialize_question_for_learner(question_version, registry):
     if not question_version.is_published:
         raise ValueError("QuestionVersion is not published")

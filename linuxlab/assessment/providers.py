@@ -87,6 +87,13 @@ class SingleChoiceProvider:
     def choice_ids(self, content):
         return [option["id"] for option in content["options"]]
 
+    def validate_response(self, content, response):
+        if not isinstance(response, dict) or set(response) != {"selected_option_id"}:
+            raise ValueError("response must be an object with exactly selected_option_id")
+        selected = response["selected_option_id"]
+        if not isinstance(selected, str) or selected not in self.choice_ids(content):
+            raise ValueError("response must select one of the question's options")
+
     def evaluate(self, content, answer_key, scoring, response):
         correct_option_id = answer_key["correct_option_id"]
         selected_option_id = response.get("selected_option_id") if isinstance(response, dict) else None

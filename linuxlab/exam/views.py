@@ -1,12 +1,13 @@
 """Pages of an exam session on a Node: the check-in page where a
 candidate signs in (Phase 2 backlog E5), and the candidate's own page of
 the session with its status (E7) -- waiting for the paper, the paper with
-the time left, or the notice that the time is up. Answering arrives with
-later tasks.
+the time left, or the notice that the time is up -- and the endpoint that
+saves each answer as it is given (E8).
 
 All exist only where LINUXLAB_CAN_CONDUCT_EXAMS is set (ADR-017 point 8).
 """
 
+import json
 import uuid
 
 from django.conf import settings
@@ -25,6 +26,14 @@ from linuxlab.exam.access import (
 from linuxlab.exam.attempts import get_attempt
 from linuxlab.exam.clock import advance_clock, candidate_paper, remaining_seconds
 from linuxlab.exam.models import ExamAttempt, ExamSession
+from linuxlab.exam.responses import (
+    REFUSED_INVALID,
+    REFUSED_NOT_IN_PROGRESS,
+    REFUSED_TIME_UP,
+    SaveRefused,
+    current_answers,
+    save_response,
+)
 
 # The server-side session holds only which candidate of which exam session
 # signed in -- never the access code.
@@ -112,6 +121,20 @@ def _current_attempt(session, candidate):
     return get_attempt(candidate)
 
 
+def _with_answers(paper, answers):
+    """The paper with the candidate's saved answers marked on it, so the
+    page comes back as it was left -- after a reload, a power cut or a
+    move to another machine (R18)."""
+    for section in paper["sections"]:
+        for question in section["questions"]:
+            answer = answers.get(question["question_public_id"])
+            selected = answer.get("selected_option_id") if isinstance(answer, dict) else None
+            question["answered"] = answer is not None
+            for choice in question["choices"]:
+                choice["selected"] = choice["id"] == selected
+    return paper
+
+
 class CandidateSessionView(View):
     """GET /exam/<session>/ -- the signed-in candidate's page of the
     session. Anyone else is sent to check-in. The questions are on the
@@ -136,8 +159,11 @@ class CandidateSessionView(View):
             ),
         }
         if attempt.state == ExamAttempt.State.IN_PROGRESS:
-            context["paper"] = candidate_paper(attempt)
+            context["paper"] = _with_answers(candidate_paper(attempt), current_answers(attempt))
             context["remaining_seconds"] = remaining_seconds(attempt)
+            context["responses_url"] = reverse(
+                "exam-session-responses", kwargs={"session_public_id": session.public_id}
+            )
         response = render(request, "exam/session.html", context)
         response["Cache-Control"] = "no-store"
         return response
@@ -160,5 +186,61 @@ class CandidateStatusView(View):
         response = JsonResponse(
             {"state": attempt.state, "remaining_seconds": remaining_seconds(attempt)}
         )
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+# Refusals that mean "this attempt takes no answers now"; the rest mean
+# the request itself was wrong.
+_NOT_NOW = {REFUSED_NOT_IN_PROGRESS, REFUSED_TIME_UP}
+
+
+class CandidateResponsesView(View):
+    """POST /exam/<session>/responses/ -- save one answer of the signed-in
+    candidate: {"question_public_id", "value", "save_id"} as JSON.
+
+    Answers {"saved": true, "sequence", "question_public_id"} only after
+    the row is committed (R18). A save the attempt does not take now --
+    before the paper, after the time -- is answered 409 with its reason; a
+    request that cannot be a save, 400. Sending the same save again is
+    safe: it gets the same answer (R19).
+    """
+
+    def post(self, request, session_public_id):
+        if not getattr(settings, "LINUXLAB_CAN_CONDUCT_EXAMS", False):
+            return _not_conducting()
+        session = _get_session(session_public_id)
+        candidate = _current_candidate(request, session)
+        if candidate is None:
+            return HttpResponseForbidden("Not signed in to this exam session")
+        try:
+            body = json.loads(request.body)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            body = None
+        if not isinstance(body, dict):
+            return self._answer({"saved": False, "reason": REFUSED_INVALID}, status=400)
+
+        attempt = _current_attempt(session, candidate)
+        try:
+            saved = save_response(
+                attempt,
+                body.get("question_public_id"),
+                body.get("value"),
+                save_id=body.get("save_id"),
+            )
+        except SaveRefused as refused:
+            status = 409 if refused.reason in _NOT_NOW else 400
+            return self._answer({"saved": False, "reason": refused.reason}, status=status)
+        return self._answer(
+            {
+                "saved": True,
+                "sequence": saved.sequence,
+                "question_public_id": str(saved.question_public_id),
+            }
+        )
+
+    @staticmethod
+    def _answer(payload, status=200):
+        response = JsonResponse(payload, status=status)
         response["Cache-Control"] = "no-store"
         return response
