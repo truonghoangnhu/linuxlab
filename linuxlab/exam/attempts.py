@@ -12,6 +12,10 @@ only writers of those fields; when the paper is released and when the
 clock is looked at is decided in linuxlab.exam.clock. An attempt that
 ends is sealed in the same transaction (backlog E9;
 linuxlab.exam.submissions).
+
+An invigilator can move one attempt's deadline and pause it (backlog
+E10). The state writers for that are here too; who may give the command,
+and its event, are in linuxlab.exam.invigilation.
 """
 
 import datetime
@@ -39,7 +43,9 @@ class AttemptStateError(ValueError):
     handing in before the paper is released."""
 
 # The only fields that change after an attempt is created.
-_STATE_FIELDS = frozenset({"state", "started_at", "deadline", "ended_at", "end_reason"})
+_STATE_FIELDS = frozenset(
+    {"state", "started_at", "deadline", "paused_at", "ended_at", "end_reason"}
+)
 
 # Layout of ExamAttempt.variant. A change of layout is a new number.
 VARIANT_FORMAT_VERSION = 1
@@ -223,6 +229,41 @@ def start_attempt(locked_session, attempt, started_at):
     )
 
 
+def move_deadline(locked_attempt, extra):
+    """Give an attempt that is in progress or paused `extra` more time
+    (a timedelta). Called with the session row and the attempt row
+    locked."""
+    if locked_attempt.state not in (ExamAttempt.State.IN_PROGRESS, ExamAttempt.State.PAUSED):
+        raise AttemptStateError(f"the attempt is {locked_attempt.state}, not in progress or paused")
+    _write_state(locked_attempt, deadline=locked_attempt.deadline + extra)
+
+
+def pause(locked_attempt, paused_at):
+    """Stop the time of an attempt in progress at `paused_at`. Until it
+    is resumed it takes no answer, gives out no question and is not
+    collected by the clock; the time left is deadline - paused_at. Called
+    with the session row and the attempt row locked."""
+    if locked_attempt.state != ExamAttempt.State.IN_PROGRESS:
+        raise AttemptStateError(f"the attempt is {locked_attempt.state}, not in progress")
+    _write_state(locked_attempt, state=ExamAttempt.State.PAUSED, paused_at=paused_at)
+
+
+def resume(locked_attempt, resumed_at):
+    """Put a paused attempt back in progress at `resumed_at`, with its
+    deadline moved by as long as the pause lasted, and return that
+    length. Called with the session row and the attempt row locked."""
+    if locked_attempt.state != ExamAttempt.State.PAUSED:
+        raise AttemptStateError(f"the attempt is {locked_attempt.state}, not paused")
+    paused_for = max(resumed_at - locked_attempt.paused_at, datetime.timedelta(0))
+    _write_state(
+        locked_attempt,
+        state=ExamAttempt.State.IN_PROGRESS,
+        deadline=locked_attempt.deadline + paused_for,
+        paused_at=None,
+    )
+    return paused_for
+
+
 def _end_attempt(locked_session, attempt, *, reason, ended_at, actor, details):
     # The one way an attempt ends: its state, its event, and -- in the
     # same transaction -- its sealed and graded submission (ADR-017
@@ -269,7 +310,8 @@ def hand_in_attempt(attempt, *, now=None):
     An attempt is sealed once. Handing in again returns the submission
     that exists; a hand-in that arrives at or after the deadline gets the
     submission sealed by the clock. Before the paper is released there is
-    nothing to hand in: AttemptStateError.
+    nothing to hand in, and a paused attempt is not handed in:
+    AttemptStateError.
     """
     now = now if now is not None else timezone.now()
     with transaction.atomic():

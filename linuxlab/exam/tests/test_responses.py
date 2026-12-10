@@ -25,6 +25,7 @@ from linuxlab.assessment.services import (
 from linuxlab.exam.access import issue_access_codes, sign_in_candidate
 from linuxlab.exam.attempts import get_attempt
 from linuxlab.exam.clock import advance_clock, release_paper
+from linuxlab.exam.invigilation import allow_move
 from linuxlab.exam.models import ExamEvent, ExamResponse, ExamSession
 from linuxlab.exam.responses import (
     GENESIS_HASH,
@@ -479,7 +480,7 @@ def test_the_paper_has_a_choice_to_tick_for_every_option_and_no_key(client, at_w
 
 
 def test_saved_answers_are_on_the_page_again_after_a_reload_or_on_another_machine(
-    client, at_work
+    client, at_work, invigilator
 ):
     session, codes = at_work
     attempt = _attempt(session)
@@ -488,14 +489,20 @@ def test_saved_answers_are_on_the_page_again_after_a_reload_or_on_another_machin
     _post(client, session, two, "d")
     _post(client, session, one, "c")
 
-    other_machine = client.__class__()
-    _sign_in(other_machine, session, "001", codes["001"])
-
-    for browser in (client, other_machine):
+    def shows_the_answers(browser):
         page = browser.get(_session_url(session)).content.decode()
-        assert f'name="{one}" value="c" checked' in page
-        assert f'name="{two}" value="d" checked' in page
-        assert page.count(" checked") == 2
+        return (
+            f'name="{one}" value="c" checked' in page
+            and f'name="{two}" value="d" checked' in page
+            and page.count(" checked") == 2
+        )
+
+    assert shows_the_answers(client)  # a reload
+    # Another machine, once the invigilator has allowed the move (E10).
+    other_machine = client.__class__()
+    allow_move(get_candidate(session, "001"), actor=invigilator, reason="Máy M12 hỏng")
+    _sign_in(other_machine, session, "001", codes["001"])
+    assert shows_the_answers(other_machine)
 
 
 def test_a_repeated_request_gets_the_same_answer_and_stores_nothing_new(client, at_work):

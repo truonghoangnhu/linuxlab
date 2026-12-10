@@ -24,7 +24,7 @@
       Thời gian còn lại:
       <strong id="linuxlab-exam-clock" data-remaining-seconds="{{ remaining_seconds }}"></strong>
     </p>
-    <form id="linuxlab-exam-paper" data-responses-url="{{ responses_url }}">
+    <form id="linuxlab-exam-paper" data-responses-url="{{ responses_url }}" data-signals-url="{{ signals_url }}">
       {% csrf_token %}
       <p id="linuxlab-exam-save-status" role="status"></p>
       {% for section in paper.sections %}
@@ -56,6 +56,15 @@
       <p id="linuxlab-exam-hand-in-note" role="status"></p>
       <button type="submit">Nộp bài</button>
     </form>
+  {% elif state == "paused" %}
+    <p>
+      Bài làm của em đang được tạm dừng theo lệnh của giám thị. Thời gian tạm dừng không bị tính
+      vào giờ làm bài. Em hãy ngồi tại chỗ và chờ giám thị cho làm tiếp.
+    </p>
+    <p>
+      Thời gian còn lại khi làm tiếp:
+      <strong id="linuxlab-exam-clock" data-remaining-seconds="{{ remaining_seconds }}"></strong>
+    </p>
   {% elif end_reason == "submitted" %}
     <p>Em đã nộp bài. Bài làm của em đã được niêm phong.</p>
   {% else %}
@@ -237,12 +246,49 @@
               "Hãy chờ dòng “Mọi câu trả lời đã được lưu” rồi bấm Nộp bài lần nữa.";
             return;
           }
-          if (!window.confirm("Em chắc chắn nộp bài? Sau khi nộp, em không sửa được nữa.")) {
+          // The question below takes the focus away by itself: that is
+          // not the candidate looking elsewhere.
+          quietUntil = Infinity;
+          var sure = window.confirm("Em chắc chắn nộp bài? Sau khi nộp, em không sửa được nữa.");
+          quietUntil = Date.now() + 1000;
+          if (!sure) {
             event.preventDefault();
             return;
           }
           stopped = true;
         });
+
+        // The page tells the Node when it loses and regains focus, and
+        // when it leaves full screen. These are signals for the
+        // invigilator, nothing more: the paper goes on as before.
+        var quietUntil = 0;
+        var reported = Promise.resolve();
+        var report = function (kind) {
+          if (stopped || Date.now() < quietUntil) {
+            return;
+          }
+          // One after another, so the Node hears them in the order they
+          // happened.
+          reported = reported.then(function () {
+            return fetch(paper.dataset.signalsUrl, {
+              method: "POST",
+              credentials: "same-origin",
+              keepalive: true,
+              headers: { "Content-Type": "application/json", "X-CSRFToken": csrfToken },
+              body: JSON.stringify({ kind: kind })
+            }).catch(function () {
+              // Not reachable: a signal is not repeated.
+            });
+          });
+        };
+        window.addEventListener("blur", function () { report("focus_lost"); });
+        window.addEventListener("focus", function () { report("focus_regained"); });
+        document.addEventListener("fullscreenchange", function () {
+          if (!document.fullscreenElement) {
+            report("fullscreen_left");
+          }
+        });
+
         paper.addEventListener("change", function (event) {
           var input = event.target;
           if (!input || input.type !== "radio") {
@@ -260,6 +306,8 @@
       }
       if (clock) {
         show();
+      }
+      if (clock && state === "in_progress") {
         window.setInterval(function () {
           if (remaining > 0) {
             remaining -= 1;
@@ -270,7 +318,9 @@
           }
         }, 1000);
       }
-      window.setInterval(ask, state === "waiting" ? 3000 : 15000);
+      // While waiting -- for the paper, or for a pause to end -- the page
+      // asks often, so that it changes within seconds of the command.
+      window.setInterval(ask, state === "in_progress" ? 15000 : 3000);
     })();
   </script>
 </body>

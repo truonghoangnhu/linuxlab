@@ -4,6 +4,7 @@ from linuxlab.exam.views import (
     CandidateHandInView,
     CandidateResponsesView,
     CandidateSessionView,
+    CandidateSignalsView,
     CandidateStatusView,
     CheckInView,
 )
@@ -24,6 +25,11 @@ urlpatterns = [
         "exam/<uuid:session_public_id>/hand-in/",
         CandidateHandInView.as_view(),
         name="exam-session-hand-in",
+    ),
+    path(
+        "exam/<uuid:session_public_id>/signals/",
+        CandidateSignalsView.as_view(),
+        name="exam-session-signals",
     ),
     path("exam/<uuid:session_public_id>/", CandidateSessionView.as_view(), name="exam-session"),
 ]

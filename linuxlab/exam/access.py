@@ -5,10 +5,18 @@ A candidate's credential is the exam number plus an access code that
 belongs to one session. Only the code's hash is stored. It works while
 that session is open and at no other time; in another session it is just
 a wrong code.
+
+A candidate is signed in on one client at a time (backlog E10; ADR-018
+point 3; requirement R23). A sign-in draws the client's identifier; while
+it stands, a second sign-in is refused, right code or not. Going on at
+another machine takes the invigilator's word
+(linuxlab.exam.invigilation.allow_move), after which the candidate signs
+in once more and the client that was left is refused.
 """
 
 import datetime
 import secrets
+import uuid
 
 from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
@@ -19,6 +27,7 @@ from linuxlab.exam.attempts import ensure_attempt
 from linuxlab.exam.events import SYSTEM_ACTOR, record_event
 from linuxlab.exam.models import ExamCandidate, ExamSession
 from linuxlab.exam.sessions import SessionStateError, acting_role
+from linuxlab.exam.signals import contact_made
 
 # 8 characters from an alphabet without look-alikes (no I, L, O, 0, 1).
 ACCESS_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
@@ -27,6 +36,7 @@ ACCESS_CODE_LENGTH = 8
 REFUSED_NOT_OPEN = "not_open"
 REFUSED_INVALID = "invalid"
 REFUSED_LOCKED = "locked"
+REFUSED_ALREADY_SIGNED_IN = "already_signed_in"
 
 _REASON_LIMIT = 1000
 
@@ -34,12 +44,19 @@ _REASON_LIMIT = 1000
 class SignInRefused(Exception):
     """A sign-in was refused. `reason` is "not_open" (the session is not
     open), "invalid" (the number and the code do not match -- which of the
-    two is never said) or "locked" (too many wrong codes; try later or ask
-    the invigilator)."""
+    two is never said), "locked" (too many wrong codes; try later or ask
+    the invigilator) or "already_signed_in" (the number and the code are
+    right, but the candidate is signed in on another client; the
+    invigilator has to allow the move)."""
 
     def __init__(self, reason):
         self.reason = reason
         super().__init__(reason)
+
+
+class ClientRevoked(Exception):
+    """A request came from a client the candidate is no longer signed in
+    on: the invigilator allowed a move to another machine after it."""
 
 
 def _new_code():
@@ -140,8 +157,12 @@ def sign_in_candidate(session, candidate_number, access_code, *, workstation="")
     log, and so is the moment a candidate gets locked. The first success
     also creates the candidate's attempt (linuxlab.exam.attempts).
 
-    The caller -- the check-in page -- binds the returned candidate to its
-    own server-side session; nothing here knows about browsers.
+    A success makes the caller the candidate's one client: the returned
+    candidate carries a fresh `active_client`. The caller -- the check-in
+    page -- keeps it with the candidate in its own server-side session and
+    shows both to signed_in_candidate() on every later request; nothing
+    here knows about browsers. While a client stands, the right code is
+    refused as "already_signed_in" and the refusal is recorded.
     """
     number = _text(candidate_number)
     code = _text(access_code)
@@ -187,16 +208,31 @@ def sign_in_candidate(session, candidate_number, access_code, *, workstation="")
             locked_session = ExamSession.objects.select_for_update().get(pk=session.pk)
             if locked_session.state != ExamSession.State.OPEN:
                 refusal = REFUSED_NOT_OPEN
+            elif candidate.active_client is not None:
+                # Said only to someone who knows the code. Who is at the
+                # second machine the Node cannot tell: it notes the fact.
+                refusal = REFUSED_ALREADY_SIGNED_IN
+                record_event(
+                    locked_session,
+                    actor=SYSTEM_ACTOR,
+                    action="candidate.second_sign_in_refused",
+                    target=("candidate", candidate.public_id),
+                    workstation=workstation,
+                )
             else:
                 candidate.failed_sign_ins = 0
                 candidate.locked_until = None
-                candidate.save(update_fields=["failed_sign_ins", "locked_until"])
+                candidate.active_client = uuid.uuid4()
                 record_event(
                     locked_session,
                     actor=candidate,
                     action="candidate.signed_in",
                     target=("candidate", candidate.public_id),
                     workstation=workstation,
+                )
+                changed = contact_made(locked_session, candidate, now)
+                candidate.save(
+                    update_fields=["failed_sign_ins", "locked_until", "active_client", *changed]
                 )
                 # The candidate's one attempt, with its own variant, exists
                 # from the first sign-in; a later one resumes it (E6).
@@ -208,10 +244,44 @@ def sign_in_candidate(session, candidate_number, access_code, *, workstation="")
     return candidate
 
 
-def signed_in_candidate(session, candidate_public_id):
+def revoke_client(locked_candidate):
+    """Take the candidate's client away, so that the candidate can sign in
+    once more -- elsewhere -- and the client that was left is refused.
+    Called by the invigilator's move, with the candidate row locked."""
+    locked_candidate.active_client = None
+    locked_candidate.save(update_fields=["active_client"])
+
+
+def _same_client(candidate, client_id):
+    if candidate.active_client is None or client_id is None:
+        return False
+    try:
+        return uuid.UUID(str(client_id)) == candidate.active_client
+    except ValueError:
+        return False
+
+
+def signed_in_candidate(session, candidate_public_id, client_id):
     """The candidate a server-side session says is signed in, if that is
-    still true: the candidate is on this session's roster and the session
-    is open. None otherwise -- a sign-in dies with its session."""
+    still true: the candidate is on this session's roster, the session is
+    open, and `client_id` is the client the candidate is signed in on.
+
+    None when nobody is signed in -- a sign-in dies with its session. A
+    request from a client that is not the candidate's any more is refused
+    and recorded (ADR-018 point 3): ClientRevoked. The caller then forgets
+    its sign-in, so the refusal is recorded once per client that was left.
+    """
     if candidate_public_id is None or not _is_open(session):
         return None
-    return ExamCandidate.objects.filter(session=session, public_id=candidate_public_id).first()
+    candidate = ExamCandidate.objects.filter(session=session, public_id=candidate_public_id).first()
+    if candidate is None:
+        return None
+    if not _same_client(candidate, client_id):
+        record_event(
+            session,
+            actor=SYSTEM_ACTOR,
+            action="client.revoked_request_refused",
+            target=("candidate", candidate.public_id),
+        )
+        raise ClientRevoked
+    return candidate

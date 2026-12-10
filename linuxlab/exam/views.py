@@ -2,8 +2,11 @@
 candidate signs in (Phase 2 backlog E5), and the candidate's own page of
 the session with its status (E7) -- waiting for the paper, the paper with
 the time left, or the notice that the attempt has ended -- the endpoint
-that saves each answer as it is given (E8), and the one that hands the
-paper in (E9).
+that saves each answer as it is given (E8), the one that hands the paper
+in (E9), and the one the page reports its own signals to (E10).
+
+A browser is the candidate's client only while its server-side session
+holds the client identifier the last sign-in drew (ADR-018 point 3).
 
 All exist only where LINUXLAB_CAN_CONDUCT_EXAMS is set (ADR-017 point 8).
 """
@@ -18,8 +21,10 @@ from django.urls import reverse
 from django.views import View
 
 from linuxlab.exam.access import (
+    REFUSED_ALREADY_SIGNED_IN,
     REFUSED_LOCKED,
     REFUSED_NOT_OPEN,
+    ClientRevoked,
     SignInRefused,
     sign_in_candidate,
     signed_in_candidate,
@@ -35,15 +40,20 @@ from linuxlab.exam.responses import (
     current_answers,
     save_response,
 )
+from linuxlab.exam.signals import note_contact, record_signal
 
 # The server-side session holds only which candidate of which exam session
-# signed in -- never the access code.
+# signed in, and as which client -- never the access code.
 _SESSION_KEY = "linuxlab_exam_sign_in"
 
 _REFUSALS = {
     REFUSED_LOCKED: (
         "Số báo danh này đang tạm khoá vì nhập sai mã truy cập nhiều lần. "
         "Hãy chờ ít phút hoặc báo giám thị."
+    ),
+    REFUSED_ALREADY_SIGNED_IN: (
+        "Số báo danh này đang đăng nhập ở một máy khác. "
+        "Nếu em cần đổi máy, hãy giơ tay báo giám thị."
     ),
 }
 _REFUSAL_DEFAULT = "Số báo danh hoặc mã truy cập không đúng."
@@ -61,6 +71,10 @@ def _get_session(session_public_id):
 
 
 def _current_candidate(request, session):
+    """The candidate this browser is the client of, or None. Finding one
+    counts as contact with their machine (ADR-020 point 2). A browser
+    that was the client before the invigilator allowed a move is refused
+    -- recorded once, because its sign-in is forgotten here."""
     sign_in = request.session.get(_SESSION_KEY)
     if not isinstance(sign_in, dict) or sign_in.get("session") != str(session.public_id):
         return None
@@ -68,11 +82,27 @@ def _current_candidate(request, session):
         candidate_public_id = uuid.UUID(str(sign_in.get("candidate")))
     except ValueError:
         return None
-    return signed_in_candidate(session, candidate_public_id)
+    try:
+        candidate = signed_in_candidate(session, candidate_public_id, sign_in.get("client"))
+    except ClientRevoked:
+        del request.session[_SESSION_KEY]
+        return None
+    if candidate is not None:
+        note_contact(candidate)
+    return candidate
+
+
+def _to_session_page(session):
+    return HttpResponseRedirect(
+        reverse("exam-session", kwargs={"session_public_id": session.public_id}), status=303
+    )
 
 
 class CheckInView(View):
-    """GET/POST /exam/<session>/check-in/ -- exam number and access code."""
+    """GET/POST /exam/<session>/check-in/ -- exam number and access code.
+    A browser that is a candidate's client already is sent on to the
+    candidate's page: it has nothing to sign in for, and signing in again
+    would be refused as a second machine."""
 
     def _page(self, request, session, error=""):
         return render(
@@ -84,12 +114,17 @@ class CheckInView(View):
     def get(self, request, session_public_id):
         if not getattr(settings, "LINUXLAB_CAN_CONDUCT_EXAMS", False):
             return _not_conducting()
-        return self._page(request, _get_session(session_public_id))
+        session = _get_session(session_public_id)
+        if _current_candidate(request, session) is not None:
+            return _to_session_page(session)
+        return self._page(request, session)
 
     def post(self, request, session_public_id):
         if not getattr(settings, "LINUXLAB_CAN_CONDUCT_EXAMS", False):
             return _not_conducting()
         session = _get_session(session_public_id)
+        if _current_candidate(request, session) is not None:
+            return _to_session_page(session)
         try:
             candidate = sign_in_candidate(
                 session,
@@ -108,10 +143,9 @@ class CheckInView(View):
         request.session[_SESSION_KEY] = {
             "session": str(session.public_id),
             "candidate": str(candidate.public_id),
+            "client": str(candidate.active_client),
         }
-        return HttpResponseRedirect(
-            reverse("exam-session", kwargs={"session_public_id": session.public_id}), status=303
-        )
+        return _to_session_page(session)
 
 
 def _current_attempt(session, candidate):
@@ -139,7 +173,9 @@ def _with_answers(paper, answers):
 class CandidateSessionView(View):
     """GET /exam/<session>/ -- the signed-in candidate's page of the
     session. Anyone else is sent to check-in. The questions are on the
-    page only while the candidate's attempt is in progress (R13)."""
+    page only while the candidate's attempt is in progress (R13) -- not
+    before the paper, not while the attempt is paused (R25), not after
+    the end."""
 
     def get(self, request, session_public_id):
         if not getattr(settings, "LINUXLAB_CAN_CONDUCT_EXAMS", False):
@@ -169,6 +205,11 @@ class CandidateSessionView(View):
             context["hand_in_url"] = reverse(
                 "exam-session-hand-in", kwargs={"session_public_id": session.public_id}
             )
+            context["signals_url"] = reverse(
+                "exam-session-signals", kwargs={"session_public_id": session.public_id}
+            )
+        elif attempt.state == ExamAttempt.State.PAUSED:
+            context["remaining_seconds"] = remaining_seconds(attempt)
         response = render(request, "exam/session.html", context)
         response["Cache-Control"] = "no-store"
         return response
@@ -268,9 +309,35 @@ class CandidateHandInView(View):
         try:
             hand_in_attempt(_current_attempt(session, candidate))
         except AttemptStateError:
-            # The paper is not out yet: there is nothing to hand in, and
-            # the page says the candidate is waiting.
+            # The paper is not out yet, or the attempt is paused: nothing
+            # is handed in, and the page says where the candidate stands.
             pass
-        return HttpResponseRedirect(
-            reverse("exam-session", kwargs={"session_public_id": session.public_id}), status=303
-        )
+        return _to_session_page(session)
+
+
+class CandidateSignalsView(View):
+    """POST /exam/<session>/signals/ -- the signed-in candidate's page
+    reports something about itself: {"kind": "focus_lost"} as JSON (R32;
+    ADR-020 point 2). Answers {"recorded": true} when it was written to
+    the event log, false when the attempt is not in progress; a kind the
+    Node does not know, 400. A signal changes nothing about the attempt.
+    """
+
+    def post(self, request, session_public_id):
+        if not getattr(settings, "LINUXLAB_CAN_CONDUCT_EXAMS", False):
+            return _not_conducting()
+        session = _get_session(session_public_id)
+        candidate = _current_candidate(request, session)
+        if candidate is None:
+            return HttpResponseForbidden("Not signed in to this exam session")
+        try:
+            body = json.loads(request.body)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            body = None
+        try:
+            recorded = record_signal(candidate, body.get("kind") if isinstance(body, dict) else None)
+        except ValueError:
+            return JsonResponse({"recorded": False}, status=400)
+        response = JsonResponse({"recorded": recorded})
+        response["Cache-Control"] = "no-store"
+        return response

@@ -36,6 +36,7 @@ from linuxlab.exam.clock import (
     schedule_paper_release,
 )
 from linuxlab.exam.events import verify_event_chain
+from linuxlab.exam.invigilation import allow_move
 from linuxlab.exam.models import ExamAttempt, ExamEvent, ExamSession
 from linuxlab.exam.services import create_exam, freeze_exam_version
 from linuxlab.exam.sessions import (
@@ -294,6 +295,8 @@ def test_signing_in_again_after_the_release_does_not_restart_the_clock(two_signe
     session, codes = two_signed_in
     released_at = _released(session, invigilator)
 
+    # One client at a time (E10): signing in again follows a move.
+    allow_move(sessions.get_candidate(session, "001"), actor=invigilator, reason="Máy M12 hỏng")
     sign_in_candidate(session, "001", codes["001"], workstation="may-12")
 
     attempt = _attempt(session, "001")

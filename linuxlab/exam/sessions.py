@@ -315,8 +315,8 @@ def close_session(session, *, actor):
     the session works and nobody is signed in to it any more.
 
     A session is not closed over a candidate who still has time: it is
-    refused while an attempt is in progress. Attempts whose time is
-    already up are ended first, in the same transaction."""
+    refused while an attempt is in progress or paused. Attempts whose
+    time is already up are ended first, in the same transaction."""
     role = acting_role(actor, "exam.session.close", session)
     with transaction.atomic():
         locked_session = ExamSession.objects.select_for_update().get(pk=session.pk)
@@ -328,6 +328,11 @@ def close_session(session, *, actor):
         ).count()
         if in_progress:
             raise SessionStateError(f"{in_progress} attempts of the session are still in progress")
+        paused = ExamAttempt.objects.filter(
+            session=locked_session, state=ExamAttempt.State.PAUSED
+        ).count()
+        if paused:
+            raise SessionStateError(f"{paused} attempts of the session are paused")
         end_due_attempts(locked_session, now)
         locked_session.state = ExamSession.State.CLOSED
         locked_session.closed_at = now
