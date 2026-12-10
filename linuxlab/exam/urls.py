@@ -1,6 +1,7 @@
 from django.urls import path
 
 from linuxlab.exam.views import (
+    CandidateHandInView,
     CandidateResponsesView,
     CandidateSessionView,
     CandidateStatusView,
@@ -18,6 +19,11 @@ urlpatterns = [
         "exam/<uuid:session_public_id>/responses/",
         CandidateResponsesView.as_view(),
         name="exam-session-responses",
+    ),
+    path(
+        "exam/<uuid:session_public_id>/hand-in/",
+        CandidateHandInView.as_view(),
+        name="exam-session-hand-in",
     ),
     path("exam/<uuid:session_public_id>/", CandidateSessionView.as_view(), name="exam-session"),
 ]

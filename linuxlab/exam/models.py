@@ -3,7 +3,7 @@
 linuxlab.exam owns these models and nothing else writes them. Phase 2
 backlog E2 adds Exam and ExamVersion, E3 ExamSession and ExamCandidate,
 E4 ExamEvent, E6 ExamAttempt, E7 the attempt's state and deadline, E8
-ExamResponse; submissions and gradings arrive with their own tasks.
+ExamResponse, E9 ExamSubmission and ExamGrading.
 """
 
 from typing import ClassVar
@@ -304,7 +304,7 @@ class ExamAttempt(StableIdentityModel):
     started_at = models.DateTimeField(null=True, blank=True)
     deadline = models.DateTimeField(null=True, blank=True)
     ended_at = models.DateTimeField(null=True, blank=True)
-    # Why the attempt ended; "time_up" is the only reason so far.
+    # Why the attempt ended: "submitted" by the candidate, or "time_up".
     end_reason = models.CharField(max_length=20, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -403,3 +403,133 @@ class ExamResponse(models.Model):
 
     def delete(self, *args, **kwargs):
         raise ValueError(_RESPONSE_APPEND_ONLY)
+
+
+_SUBMISSION_SEALED = "an ExamSubmission is sealed: it is never changed or deleted"
+_SUBMISSION_ONE_WRITER = (
+    "ExamSubmission is created only by sealing an attempt, in linuxlab.exam.submissions"
+)
+
+
+class ExamSubmissionQuerySet(models.QuerySet):
+    """Blocks every bulk write path of ExamSubmission (the
+    ImmutableArtifactQuerySet pattern). Reads are untouched."""
+
+    def bulk_create(self, objs, *args, **kwargs):
+        raise ValueError(_SUBMISSION_ONE_WRITER)
+
+    def update(self, **kwargs):
+        raise ValueError(_SUBMISSION_SEALED)
+
+    def bulk_update(self, objs, fields, *args, **kwargs):
+        raise ValueError(_SUBMISSION_SEALED)
+
+    def delete(self):
+        raise ValueError(_SUBMISSION_SEALED)
+
+
+class ExamSubmission(StableIdentityModel):
+    """The sealed record of one attempt (ADR-017 point 5; requirement R40;
+    invariant 15). There is exactly one per attempt, created when the
+    candidate hands in or the time runs out.
+
+    `payload` is the whole record -- the variant, the final answers, the
+    count and last running hash of the saves, the timestamps and how it
+    was sealed -- and `content_hash` the SHA-256 of its canonical
+    serialization, so the hash can be recomputed from an export. It names
+    the candidate by public_id only.
+
+    Nothing edits a sealed submission. Any later administrative act -- a
+    regrade, an annotation -- is a new record beside it and an ExamEvent.
+    Every ordinary ORM write, update and delete is rejected here.
+    """
+
+    attempt = models.OneToOneField(ExamAttempt, on_delete=models.PROTECT, related_name="submission")
+    payload = models.JSONField()
+    content_hash = models.CharField(max_length=64)
+    sealed_at = models.DateTimeField()
+    # "submitted" or "time_up", as in the payload.
+    sealed_how = models.CharField(max_length=20)
+
+    objects = models.Manager.from_queryset(ExamSubmissionQuerySet)()
+
+    class Meta:
+        # _base_manager would otherwise be a bare, unguarded Manager
+        # (Task 09 corrective).
+        base_manager_name = "objects"
+
+    def save(self, *args, **kwargs):
+        if self._state.adding:
+            raise ValueError(_SUBMISSION_ONE_WRITER)
+        raise ValueError(_SUBMISSION_SEALED)
+
+    def delete(self, *args, **kwargs):
+        raise ValueError(_SUBMISSION_SEALED)
+
+
+_GRADING_FIXED = "an ExamGrading is never changed or deleted; a regrade adds a row"
+_GRADING_ONE_WRITER = "ExamGrading is written only by the grading of linuxlab.exam.grading"
+
+
+class ExamGradingQuerySet(models.QuerySet):
+    """Blocks every bulk write path of ExamGrading (the
+    ImmutableArtifactQuerySet pattern). Reads are untouched."""
+
+    def bulk_create(self, objs, *args, **kwargs):
+        raise ValueError(_GRADING_ONE_WRITER)
+
+    def update(self, **kwargs):
+        raise ValueError(_GRADING_FIXED)
+
+    def bulk_update(self, objs, fields, *args, **kwargs):
+        raise ValueError(_GRADING_FIXED)
+
+    def delete(self):
+        raise ValueError(_GRADING_FIXED)
+
+
+class ExamGrading(models.Model):
+    """One grading of one sealed submission (ADR-017 point 5; requirement
+    R34). The first is made when the submission is sealed. A regrade --
+    after a wrong answer key is corrected -- adds a row with the next
+    `number` and its `reason`, and never touches an earlier row or the
+    submission; the grading in force is the one with the highest number.
+
+    `outcome` holds the result per question -- answered or not, correct or
+    not, points earned, which question version it was graded by -- and
+    the corrections applied. It holds no answer key. Every ordinary ORM
+    write, update and delete is rejected here.
+
+    Distributed identity is ExamSubmission.public_id + number.
+    """
+
+    submission = models.ForeignKey(
+        ExamSubmission, on_delete=models.PROTECT, related_name="gradings"
+    )
+    number = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    graded_at = models.DateTimeField()
+    reason = models.TextField(blank=True, default="")
+    outcome = models.JSONField()
+    score = models.DecimalField(max_digits=10, decimal_places=4)
+    max_score = models.DecimalField(max_digits=10, decimal_places=4)
+
+    objects = models.Manager.from_queryset(ExamGradingQuerySet)()
+
+    class Meta:
+        # _base_manager would otherwise be a bare, unguarded Manager
+        # (Task 09 corrective).
+        base_manager_name = "objects"
+        constraints: ClassVar[list[models.BaseConstraint]] = [
+            models.UniqueConstraint(
+                fields=["submission", "number"], name="unique_exam_grading_number_per_submission"
+            ),
+            models.CheckConstraint(condition=Q(number__gte=1), name="exam_grading_number_gte_1"),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self._state.adding:
+            raise ValueError(_GRADING_ONE_WRITER)
+        raise ValueError(_GRADING_FIXED)
+
+    def delete(self, *args, **kwargs):
+        raise ValueError(_GRADING_FIXED)

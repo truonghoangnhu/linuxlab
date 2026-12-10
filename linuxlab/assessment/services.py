@@ -149,6 +149,19 @@ def validate_question_response(question_public_id, version, response, registry):
     provider.validate_response(question_version.content, response)
 
 
+def grade_question_response(question_public_id, version, response, registry):
+    """Grade one response by the key of exactly this published question
+    version, through its type's provider. Returns the provider's outcome,
+    {"correct", "score", "max_score"} -- never the key itself. Grading the
+    same response by a later version of the question is how a corrected
+    key is applied (Phase 2 backlog E9)."""
+    question_version = get_question_version(question_public_id, version)
+    provider = registry.get(question_version.type_key)
+    return provider.evaluate(
+        question_version.content, question_version.answer_key, question_version.scoring, response
+    )
+
+
 def serialize_question_for_learner(question_version, registry):
     if not question_version.is_published:
         raise ValueError("QuestionVersion is not published")

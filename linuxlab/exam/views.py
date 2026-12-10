@@ -1,8 +1,9 @@
 """Pages of an exam session on a Node: the check-in page where a
 candidate signs in (Phase 2 backlog E5), and the candidate's own page of
 the session with its status (E7) -- waiting for the paper, the paper with
-the time left, or the notice that the time is up -- and the endpoint that
-saves each answer as it is given (E8).
+the time left, or the notice that the attempt has ended -- the endpoint
+that saves each answer as it is given (E8), and the one that hands the
+paper in (E9).
 
 All exist only where LINUXLAB_CAN_CONDUCT_EXAMS is set (ADR-017 point 8).
 """
@@ -23,7 +24,7 @@ from linuxlab.exam.access import (
     sign_in_candidate,
     signed_in_candidate,
 )
-from linuxlab.exam.attempts import get_attempt
+from linuxlab.exam.attempts import AttemptStateError, get_attempt, hand_in_attempt
 from linuxlab.exam.clock import advance_clock, candidate_paper, remaining_seconds
 from linuxlab.exam.models import ExamAttempt, ExamSession
 from linuxlab.exam.responses import (
@@ -154,6 +155,7 @@ class CandidateSessionView(View):
             "session": session,
             "candidate": candidate,
             "state": attempt.state,
+            "end_reason": attempt.end_reason,
             "status_url": reverse(
                 "exam-session-status", kwargs={"session_public_id": session.public_id}
             ),
@@ -163,6 +165,9 @@ class CandidateSessionView(View):
             context["remaining_seconds"] = remaining_seconds(attempt)
             context["responses_url"] = reverse(
                 "exam-session-responses", kwargs={"session_public_id": session.public_id}
+            )
+            context["hand_in_url"] = reverse(
+                "exam-session-hand-in", kwargs={"session_public_id": session.public_id}
             )
         response = render(request, "exam/session.html", context)
         response["Cache-Control"] = "no-store"
@@ -244,3 +249,28 @@ class CandidateResponsesView(View):
         response = JsonResponse(payload, status=status)
         response["Cache-Control"] = "no-store"
         return response
+
+
+class CandidateHandInView(View):
+    """POST /exam/<session>/hand-in/ -- the signed-in candidate hands in:
+    the attempt is sealed (R40) and the browser is sent back to the
+    candidate's page, which now says so. Handing in twice, or after the
+    time is up, changes nothing: the page shows how the attempt ended.
+    The score is not shown (ADR-017 point 5)."""
+
+    def post(self, request, session_public_id):
+        if not getattr(settings, "LINUXLAB_CAN_CONDUCT_EXAMS", False):
+            return _not_conducting()
+        session = _get_session(session_public_id)
+        candidate = _current_candidate(request, session)
+        if candidate is None:
+            return HttpResponseForbidden("Not signed in to this exam session")
+        try:
+            hand_in_attempt(_current_attempt(session, candidate))
+        except AttemptStateError:
+            # The paper is not out yet: there is nothing to hand in, and
+            # the page says the candidate is waiting.
+            pass
+        return HttpResponseRedirect(
+            reverse("exam-session", kwargs={"session_public_id": session.public_id}), status=303
+        )
