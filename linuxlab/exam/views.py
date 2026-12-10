@@ -41,6 +41,7 @@ from linuxlab.exam.responses import (
     save_response,
 )
 from linuxlab.exam.signals import note_contact, record_signal
+from linuxlab.exam.workstations import WORKSTATION_COOKIE, workstation_label
 
 # The server-side session holds only which candidate of which exam session
 # signed in, and as which client -- never the access code.
@@ -70,6 +71,12 @@ def _get_session(session_public_id):
     return session
 
 
+def _workstation(request):
+    """The label of the registered workstation this request comes from;
+    "" when the machine is not registered (ADR-020 point 3)."""
+    return workstation_label(request.COOKIES.get(WORKSTATION_COOKIE))
+
+
 def _current_candidate(request, session):
     """The candidate this browser is the client of, or None. Finding one
     counts as contact with their machine (ADR-020 point 2). A browser
@@ -83,7 +90,9 @@ def _current_candidate(request, session):
     except ValueError:
         return None
     try:
-        candidate = signed_in_candidate(session, candidate_public_id, sign_in.get("client"))
+        candidate = signed_in_candidate(
+            session, candidate_public_id, sign_in.get("client"), workstation=_workstation(request)
+        )
     except ClientRevoked:
         del request.session[_SESSION_KEY]
         return None
@@ -102,13 +111,19 @@ class CheckInView(View):
     """GET/POST /exam/<session>/check-in/ -- exam number and access code.
     A browser that is a candidate's client already is sent on to the
     candidate's page: it has nothing to sign in for, and signing in again
-    would be refused as a second machine."""
+    would be refused as a second machine. A machine that was not
+    registered for exam sessions signs nobody in (ADR-020 point 3)."""
 
     def _page(self, request, session, error=""):
         return render(
             request,
             "exam/check_in.html",
-            {"session": session, "state": session.state, "error": error},
+            {
+                "session": session,
+                "state": session.state,
+                "error": error,
+                "workstation": _workstation(request),
+            },
         )
 
     def get(self, request, session_public_id):
@@ -125,11 +140,15 @@ class CheckInView(View):
         session = _get_session(session_public_id)
         if _current_candidate(request, session) is not None:
             return _to_session_page(session)
+        workstation = _workstation(request)
+        if not workstation:
+            return self._page(request, session)
         try:
             candidate = sign_in_candidate(
                 session,
                 request.POST.get("candidate_number", ""),
                 request.POST.get("access_code", ""),
+                workstation=workstation,
             )
         except SignInRefused as refused:
             if refused.reason == REFUSED_NOT_OPEN:
@@ -139,7 +158,9 @@ class CheckInView(View):
 
         # A new session key for the signed-in candidate: whatever key the
         # browser had before signing in is worth nothing afterwards.
+        # And a browser is never a staff member's and a candidate's at once.
         request.session.cycle_key()
+        request.session.pop("linuxlab_exam_staff_sign_in", None)
         request.session[_SESSION_KEY] = {
             "session": str(session.public_id),
             "candidate": str(candidate.public_id),
@@ -307,7 +328,9 @@ class CandidateHandInView(View):
         if candidate is None:
             return HttpResponseForbidden("Not signed in to this exam session")
         try:
-            hand_in_attempt(_current_attempt(session, candidate))
+            hand_in_attempt(
+                _current_attempt(session, candidate), workstation=_workstation(request)
+            )
         except AttemptStateError:
             # The paper is not out yet, or the attempt is paused: nothing
             # is handed in, and the page says where the candidate stands.
@@ -335,7 +358,11 @@ class CandidateSignalsView(View):
         except (json.JSONDecodeError, UnicodeDecodeError):
             body = None
         try:
-            recorded = record_signal(candidate, body.get("kind") if isinstance(body, dict) else None)
+            recorded = record_signal(
+                candidate,
+                body.get("kind") if isinstance(body, dict) else None,
+                workstation=_workstation(request),
+            )
         except ValueError:
             return JsonResponse({"recorded": False}, status=400)
         response = JsonResponse({"recorded": recorded})

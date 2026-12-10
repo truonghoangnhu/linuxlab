@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <title>Đăng ký máy trạm</title>
+</head>
+<body>
+  <h1>Đăng ký máy trạm</h1>
+  {% if registered %}
+    <p>Máy này đã được đăng ký với tên <strong>{{ registered }}</strong>.</p>
+    <p>Cán bộ đã được đăng xuất khỏi máy này. Từ đây máy dùng cho thí sinh.</p>
+  {% else %}
+    <p>
+      Đặt tên cho chính máy đang ngồi, ví dụ M12. Tên này hiện trong nhật ký ca và trên màn hình
+      giám thị. Nếu tên đã có thì máy cũ mang tên đó không còn được đăng ký.
+    </p>
+    {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+    <form method="post">
+      {% csrf_token %}
+      <p>
+        <label for="label">Tên máy</label>
+        <input id="label" name="label" maxlength="20" autocomplete="off" required>
+      </p>
+      <button type="submit">Đăng ký máy này</button>
+    </form>
+  {% endif %}
+</body>
+</html>

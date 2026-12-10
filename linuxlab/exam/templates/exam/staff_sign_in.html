@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <title>Cán bộ coi thi đăng nhập</title>
+</head>
+<body>
+  <h1>{{ session.name }}</h1>
+  <h2>Cán bộ của ca đăng nhập</h2>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  {% if staff %}
+    <form method="post">
+      {% csrf_token %}
+      <p>
+        <label for="account">Họ và tên</label>
+        <select id="account" name="account" required>
+          {% for entry in staff %}
+            <option value="{{ entry.account.public_id }}">{{ entry.name }}</option>
+          {% endfor %}
+        </select>
+      </p>
+      <p>
+        <label for="access_code">Mã cán bộ của ca này</label>
+        <input id="access_code" name="access_code" type="password" autocomplete="off" required>
+      </p>
+      <button type="submit">Đăng nhập</button>
+    </form>
+  {% else %}
+    <p>Ca này chưa có cán bộ nào được cấp mã.</p>
+  {% endif %}
+</body>
+</html>

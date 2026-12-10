@@ -156,6 +156,9 @@ class ExamCandidate(StableIdentityModel):
     # session. Empty before the first sign-in and after the invigilator
     # allowed a move. Written only by linuxlab.exam.access.
     active_client = models.UUIDField(null=True, blank=True)
+    # The label of the registered workstation of the last sign-in (ADR-020
+    # point 3), for the invigilator's screen.
+    workstation = models.CharField(max_length=100, blank=True, default="")
     # The last request of that client, and since when the Node counts the
     # candidate as out of contact (ADR-020 point 2). Written only by
     # linuxlab.exam.signals.
@@ -170,6 +173,48 @@ class ExamCandidate(StableIdentityModel):
                 name="unique_exam_candidate_number_per_session",
             ),
         ]
+
+
+class ExamStaffAccess(models.Model):
+    """The credential of one staff member for one session on this Node
+    (ADR-018 point 4): the hash of a session-scoped access code, issued
+    and stored exactly like a candidate's. No password of any account is
+    involved (invariant 14). The staff member is named by the account's
+    public_id; who holds which role stays in identity.
+
+    Written only by linuxlab.exam.staff.
+    """
+
+    session = models.ForeignKey(ExamSession, on_delete=models.PROTECT, related_name="staff_access")
+    account_public_id = models.UUIDField()
+    access_code_hash = models.CharField(max_length=255)
+    failed_sign_ins = models.PositiveIntegerField(default=0)
+    locked_until = models.DateTimeField(null=True, blank=True)
+    issued_at = models.DateTimeField()
+
+    class Meta:
+        constraints: ClassVar[list[models.BaseConstraint]] = [
+            models.UniqueConstraint(
+                fields=["session", "account_public_id"],
+                name="unique_exam_staff_access_per_session_account",
+            ),
+        ]
+
+
+class ExamWorkstation(models.Model):
+    """A machine of the room that was prepared for exam sessions (ADR-020
+    point 3). It belongs to the Node, not to one session. Registration
+    puts an opaque token in a long-lived cookie on the machine and keeps
+    only the token's hash here; the label -- "M12" -- is what events
+    record and what people say.
+
+    Registration identifies a machine. It proves nothing about the state
+    of that machine. Written only by linuxlab.exam.workstations.
+    """
+
+    label = models.CharField(max_length=20, unique=True)
+    token_hash = models.CharField(max_length=64, unique=True)
+    registered_at = models.DateTimeField()
 
 
 class ExamEventQuerySet(models.QuerySet):

@@ -7,7 +7,11 @@
 <body>
   <h1>{{ session.name }}</h1>
 
-  {% if state == "planned" %}
+  {% if not workstation %}
+    <p role="alert">
+      Máy này chưa được đăng ký cho ca thi nên không đăng nhập được. Hãy báo giám thị.
+    </p>
+  {% elif state == "planned" %}
     <p>Ca thi chưa mở. Hãy chờ giám thị mở ca rồi tải lại trang này.</p>
   {% elif state == "closed" %}
     <p>Ca thi đã đóng.</p>
@@ -25,6 +29,7 @@
       </p>
       <button type="submit">Đăng nhập</button>
     </form>
+    <p>Máy: {{ workstation }}</p>
   {% endif %}
 </body>
 </html>
