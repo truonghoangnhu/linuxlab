@@ -128,6 +128,11 @@ LINUXLAB_EXAM_STAFF_ACCESS_DAYS_AFTER_CLOSE = 7
 # lasts. A machine is registered once, not before every session.
 LINUXLAB_EXAM_WORKSTATION_COOKIE_DAYS = 365
 
+# ADR-019 point 4: an exam package stays locked on its Node until this
+# many minutes before the planned opening time of the session. The time
+# is written into the package's signed manifest when it is built.
+LINUXLAB_EXAM_UNLOCK_MARGIN_MINUTES = 30
+
 # Task 14: Node -> Central event sync configuration. Sync-enablement is
 # per-Node-instance runtime configuration (not a fixed profile capability
 # like LINUXLAB_CAN_*), so it is read from the environment with a safe

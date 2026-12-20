@@ -445,7 +445,10 @@ def build_package(snapshot, activity_registry, private_key):
 # --- verify: archive structure --------------------------------------------
 
 
-def _read_exact_members(archive):
+def _read_exact_members(archive, required_members=_REQUIRED_MEMBERS):
+    # `required_members` is the member set of the package kind being read:
+    # a learning package by default, an exam package from
+    # linuxlab.publication.exam_package (ADR-019 point 1).
     # zipfile.namelist() includes duplicate names verbatim (a ZIP
     # container permits them); archive.read(name) silently resolves to
     # the LAST matching entry, which would let a duplicate manifest.json
@@ -457,9 +460,9 @@ def _read_exact_members(archive):
         raise PackageVerificationError("package contains duplicate archive members")
 
     name_set = set(names)
-    if name_set != _REQUIRED_MEMBERS:
-        missing = sorted(_REQUIRED_MEMBERS - name_set)
-        extra = sorted(name_set - _REQUIRED_MEMBERS)
+    if name_set != required_members:
+        missing = sorted(required_members - name_set)
+        extra = sorted(name_set - required_members)
         raise PackageVerificationError(
             f"package does not contain exactly the required v1 members "
             f"(missing={missing}, extra={extra})"
@@ -469,12 +472,12 @@ def _read_exact_members(archive):
     # attempting to read a byte of member content -- not by letting
     # zipfile's own password-prompt RuntimeError leak through
     # incidentally (Corrective A final review FA-I1).
-    for name in _REQUIRED_MEMBERS:
+    for name in required_members:
         if archive.getinfo(name).flag_bits & _ZIP_ENCRYPTED_FLAG_BITS:
             raise PackageVerificationError(f"package member {name!r} is encrypted")
 
     try:
-        return {name: archive.read(name) for name in _REQUIRED_MEMBERS}
+        return {name: archive.read(name) for name in required_members}
     except NotImplementedError as exc:
         # archive.read() dispatches to a decompressor purely by the
         # member's declared compression-method NUMBER (zipfile's
