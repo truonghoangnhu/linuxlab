@@ -30,8 +30,8 @@ DJANGO_SETTINGS_MODULE=linuxlab.settings.node
 
 Each settings module hardcodes its own profile identity and capability
 flags (author/import-package/serve-learner-content/receive-sync/run-sync-
-worker) — these capabilities are not independently configurable through
-environment variables.
+worker/plan-exams/conduct-exams) — these capabilities are not
+independently configurable through environment variables.
 
 ## Core Django settings (COMMON)
 
@@ -132,3 +132,12 @@ sudo install -d -m 0750 -o linuxlab -g linuxlab /etc/linuxlab/keys
 sudo -u linuxlab sh -c 'umask 077 && openssl genpkey -algorithm ed25519 -out /etc/linuxlab/keys/package-signing.key'
 sudo -u linuxlab openssl pkey -in /etc/linuxlab/keys/package-signing.key -pubout -out /etc/linuxlab/keys/package-signing-public.key
 ```
+
+## Node exam encryption key
+
+A Node that conducts exam sessions holds one more key, its own: an
+unencrypted X25519 private key in PEM PKCS#8 form at the fixed path
+`/etc/linuxlab/keys/exam-encryption.key` (mode `0600`, a regular file, not
+a symlink). It is created on the Node and never copied anywhere; only its
+public half is registered on Central. See
+[exam-packages.md](exam-packages.md) for creating and registering it.

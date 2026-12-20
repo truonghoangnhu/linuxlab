@@ -12,6 +12,7 @@ from linuxlab.identity.services import (
     assign_role,
     create_learning_context,
     get_account,
+    get_account_by_username,
     role_holders,
 )
 
@@ -48,3 +49,13 @@ def test_get_account_finds_an_account_by_its_public_id_or_nothing():
     assert get_account(uuid.uuid4()) is None
     assert get_account("khong-phai-uuid") is None
     assert get_account(None) is None
+
+
+def test_an_account_is_found_by_its_exact_sign_in_name_or_not_at_all():
+    account = Account.objects.create_user(username="giao-vien")
+
+    assert get_account_by_username("giao-vien").pk == account.pk
+    assert get_account_by_username("Giao-Vien") is None
+    assert get_account_by_username("nguoi-la") is None
+    assert get_account_by_username("") is None
+    assert get_account_by_username(None) is None

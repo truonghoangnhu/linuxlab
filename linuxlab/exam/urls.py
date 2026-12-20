@@ -9,6 +9,7 @@ from linuxlab.exam.staff_views import (
     StaffSignOutView,
     WorkstationRegisterView,
 )
+from linuxlab.exam.unlock_views import PackageUnlockView
 from linuxlab.exam.views import (
     CandidateHandInView,
     CandidateResponsesView,
@@ -19,6 +20,7 @@ from linuxlab.exam.views import (
 )
 
 urlpatterns = [
+    path("exam/unlock/", PackageUnlockView.as_view(), name="exam-unlock"),
     path("exam/<uuid:session_public_id>/check-in/", CheckInView.as_view(), name="exam-check-in"),
     path(
         "exam/<uuid:session_public_id>/status/",

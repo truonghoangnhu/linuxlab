@@ -24,6 +24,7 @@ REQUIRED_FILES = [
     "sync-operations.md",
     "troubleshooting.md",
     "phase1-release-checklist.md",
+    "exam-packages.md",
 ]
 
 # The only release-gate CLI flag that actually exists

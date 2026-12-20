@@ -492,6 +492,49 @@ class NodeRegistration(ImmutableArtifact):
         ]
 
 
+NODE_KEY_ACTIVE = "active"
+NODE_KEY_RETIRED = "retired"
+
+NODE_KEY_STATE_CHOICES = [
+    (NODE_KEY_ACTIVE, "Active"),
+    (NODE_KEY_RETIRED, "Retired"),
+]
+
+
+class NodeEncryptionKey(ImmutableArtifact):
+    """The public half of a Node's X25519 exam-encryption key, as Central
+    holds it (ADR-019 point 3). `node_id` is the logical Node of
+    NodeRegistration; at most one row per Node is ACTIVE, and that is the
+    key exam packages for the Node are encrypted to. Registering another
+    key retires the row and adds a new one: the history of what a Node's
+    packages were built for is kept. Only a public key is ever stored
+    here. Written only by linuxlab.sync.exam_keys."""
+
+    node_id = models.UUIDField(db_index=True, editable=False)
+    # The 32 raw public bytes in base64, and their SHA-256 in hex: the
+    # fingerprint an operator compares with the one shown on the Node.
+    public_key = models.CharField(max_length=44)
+    fingerprint = models.CharField(max_length=64)
+    state = models.CharField(
+        max_length=10, choices=NODE_KEY_STATE_CHOICES, default=NODE_KEY_ACTIVE
+    )
+    registered_at = models.DateTimeField(auto_now_add=True)
+    retired_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta(ImmutableArtifact.Meta):
+        constraints: ClassVar[list[models.BaseConstraint]] = [
+            models.CheckConstraint(
+                condition=Q(state__in=[NODE_KEY_ACTIVE, NODE_KEY_RETIRED]),
+                name="node_encryption_key_state_allowed_values",
+            ),
+            models.UniqueConstraint(
+                fields=["node_id"],
+                condition=Q(state=NODE_KEY_ACTIVE),
+                name="unique_active_encryption_key_per_node",
+            ),
+        ]
+
+
 class OutboxMessage(ImmutableArtifact):
     """One Node-local queued sync event (T14-D10, T14-D11, T14-D31). The
     wire envelope fields (event_id through payload) are the immutable
@@ -655,6 +698,7 @@ class InboxMessage(ImmutableArtifact):
 # outside this statement ever holds a mutable reference to it.
 _MUTABLE_FIELDS_BY_MODEL = MappingProxyType(
     {
+        NodeEncryptionKey: frozenset({"state", "retired_at"}),
         NodeRegistration: frozenset(
             {
                 "state",

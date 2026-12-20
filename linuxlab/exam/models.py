@@ -3,7 +3,8 @@
 linuxlab.exam owns these models and nothing else writes them. Phase 2
 backlog E2 adds Exam and ExamVersion, E3 ExamSession and ExamCandidate,
 E4 ExamEvent, E6 ExamAttempt, E7 the attempt's state and deadline, E8
-ExamResponse, E9 ExamSubmission and ExamGrading.
+ExamResponse, E9 ExamSubmission and ExamGrading, E10 ExamStaffAccess and
+ExamWorkstation, E11 ExamPackageImport and ExamPackageUnlockAttempt.
 """
 
 from typing import ClassVar
@@ -594,3 +595,115 @@ class ExamGrading(models.Model):
 
     def delete(self, *args, **kwargs):
         raise ValueError(_GRADING_FIXED)
+
+
+class ExamPackageImportQuerySet(models.QuerySet):
+    def delete(self):
+        raise ValueError("ExamPackageImport is never deleted: it is part of the session's record")
+
+
+class ExamPackageImport(models.Model):
+    """An exam package as the Node holds it (Phase 2 backlog E11; ADR-019
+    points 1, 4 and 8). The row is the package file itself -- signed and
+    still ENCRYPTED -- and the few facts its public manifest states. It
+    holds nothing of the paper: until the package is unlocked the Node's
+    database knows a session id, a time and ciphertext.
+
+    LOCKED from import. UNLOCKED once the session unlock code was typed,
+    not before `unlock_not_before`, and the session was installed.
+    SUPERSEDED when a newer package of the same session was imported
+    before this one was unlocked (a lost code: Central builds again).
+
+    Written only by linuxlab.exam.packages. Never deleted.
+    """
+
+    class State(models.TextChoices):
+        LOCKED = "locked", "Locked"
+        UNLOCKED = "unlocked", "Unlocked"
+        SUPERSEDED = "superseded", "Superseded"
+
+    package_uuid = models.UUIDField(unique=True, editable=False)
+    exam_session_public_id = models.UUIDField(db_index=True, editable=False)
+    target_node_id = models.UUIDField(editable=False)
+    unlock_not_before = models.DateTimeField()
+    # The fingerprint of the Node key the package was encrypted to.
+    recipient_key_sha256 = models.CharField(max_length=64)
+    package_bytes = models.BinaryField()
+    package_sha256 = models.CharField(max_length=64)
+    state = models.CharField(max_length=20, choices=State.choices, default=State.LOCKED)
+    imported_at = models.DateTimeField()
+    unlocked_at = models.DateTimeField(null=True, blank=True)
+
+    objects = models.Manager.from_queryset(ExamPackageImportQuerySet)()
+
+    class Meta:
+        base_manager_name = "objects"
+        constraints: ClassVar[list[models.BaseConstraint]] = [
+            models.CheckConstraint(
+                condition=Q(state__in=["locked", "unlocked", "superseded"]),
+                name="exam_package_import_state_allowed_values",
+            ),
+            # One package waits for its code per session; one was opened.
+            models.UniqueConstraint(
+                fields=["exam_session_public_id"],
+                condition=Q(state="locked"),
+                name="unique_locked_exam_package_per_session",
+            ),
+            models.UniqueConstraint(
+                fields=["exam_session_public_id"],
+                condition=Q(state="unlocked"),
+                name="unique_unlocked_exam_package_per_session",
+            ),
+        ]
+
+    def delete(self, *args, **kwargs):
+        raise ValueError("ExamPackageImport is never deleted: it is part of the session's record")
+
+
+_UNLOCK_ATTEMPT_APPEND_ONLY = (
+    "ExamPackageUnlockAttempt is append-only; linuxlab.exam.packages is the only writer"
+)
+
+
+class ExamPackageUnlockAttemptQuerySet(models.QuerySet):
+    def bulk_create(self, objs, *args, **kwargs):
+        raise ValueError(_UNLOCK_ATTEMPT_APPEND_ONLY)
+
+    def update(self, **kwargs):
+        raise ValueError(_UNLOCK_ATTEMPT_APPEND_ONLY)
+
+    def bulk_update(self, objs, fields, *args, **kwargs):
+        raise ValueError(_UNLOCK_ATTEMPT_APPEND_ONLY)
+
+    def delete(self):
+        raise ValueError(_UNLOCK_ATTEMPT_APPEND_ONLY)
+
+
+class ExamPackageUnlockAttempt(models.Model):
+    """One attempt to unlock an exam package and how it ended (ADR-019
+    point 8). Before a package is unlocked its session does not exist on
+    the Node, so there is no session log to write to: attempts are kept
+    here, and copied into the session's ExamEvent log, in order, at the
+    moment the package is unlocked.
+
+    `outcome` is "unlocked" or the reason of the refusal. The code that
+    was typed is never stored. Append-only.
+    """
+
+    package = models.ForeignKey(
+        ExamPackageImport, on_delete=models.PROTECT, related_name="unlock_attempts"
+    )
+    attempted_at = models.DateTimeField()
+    outcome = models.CharField(max_length=30)
+    workstation = models.CharField(max_length=100, blank=True, default="")
+
+    objects = models.Manager.from_queryset(ExamPackageUnlockAttemptQuerySet)()
+
+    class Meta:
+        base_manager_name = "objects"
+
+    def save(self, *args, **kwargs):
+        raise ValueError(_UNLOCK_ATTEMPT_APPEND_ONLY)
+
+    def delete(self, *args, **kwargs):
+        raise ValueError(_UNLOCK_ATTEMPT_APPEND_ONLY)

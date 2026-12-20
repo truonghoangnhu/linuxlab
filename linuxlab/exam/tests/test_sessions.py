@@ -28,6 +28,7 @@ from linuxlab.exam.sessions import (
     assign_session_staff,
     create_exam_session,
     get_candidate,
+    get_exam_session,
     import_roster,
     session_allows,
 )
@@ -115,6 +116,16 @@ def test_a_session_uses_one_exact_exam_version_and_has_its_own_context(exam_vers
     context = LearningContext.objects.get(pk=stored.context_id)
     assert context.kind == EXAM_SESSION_CONTEXT_KIND == "exam_session"
     assert context.name == "Ca sáng 10A1"
+
+
+def test_a_session_is_found_by_its_public_id_or_not_at_all(exam_version):
+    session = _session(exam_version)
+
+    assert get_exam_session(session.public_id).pk == session.pk
+    assert get_exam_session(str(session.public_id)).pk == session.pk
+    assert get_exam_session(uuid.uuid4()) is None
+    assert get_exam_session("ca-sang") is None
+    assert get_exam_session(None) is None
 
 
 def test_two_sessions_of_one_exam_version_have_separate_contexts(exam_version):

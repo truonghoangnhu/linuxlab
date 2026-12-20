@@ -108,6 +108,10 @@ LINUXLAB_CAN_RUN_SYNC_WORKER = False
 # sitting it -- is a Node capability, fail-closed like the flags above.
 LINUXLAB_CAN_CONDUCT_EXAMS = False
 
+# ADR-017 point 8: planning exam sessions and building their packages is a
+# Central capability, fail-closed like the flags above.
+LINUXLAB_CAN_PLAN_EXAMS = False
+
 # ADR-018 point 2: guessing an access code through the check-in page is
 # throttled. After this many wrong codes in a row a candidate is locked for
 # this long, and the lock is written to the session's event log.

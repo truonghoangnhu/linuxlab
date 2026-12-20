@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <title>Mở đề</title>
+</head>
+<body>
+  <h1>Mở đề</h1>
+  {% if error %}
+    <p role="alert">
+      {{ error }}
+      {% if not_before %}Gói này mở được từ {{ not_before|date:"H:i" }} ngày {{ not_before|date:"d/m/Y" }} (giờ của máy chủ phòng thi).{% endif %}
+    </p>
+  {% endif %}
+  {% if packages %}
+    <p>
+      Mã mở đề do người phụ trách ca thi giao cho giám thị ngay trước giờ thi.
+      Mã chỉ cần nhập một lần. Mỗi lần nhập, đúng hay sai, đều được ghi lại.
+    </p>
+    <form method="post">
+      {% csrf_token %}
+      <p>
+        <label for="package">Gói đề của ca thi</label>
+        <select id="package" name="package" required>
+          {% for package in packages %}
+            <option value="{{ package.package_uuid }}">
+              Ca {{ package.exam_session_public_id }} · mở được từ {{ package.unlock_not_before|date:"H:i d/m/Y" }}
+            </option>
+          {% endfor %}
+        </select>
+      </p>
+      <p>
+        <label for="unlock_code">Mã mở đề</label>
+        <input id="unlock_code" name="unlock_code" type="password" autocomplete="off" required>
+      </p>
+      <button type="submit">Mở đề</button>
+    </form>
+  {% else %}
+    <p>Không có gói đề nào đang chờ mở trên máy chủ này.</p>
+  {% endif %}
+</body>
+</html>

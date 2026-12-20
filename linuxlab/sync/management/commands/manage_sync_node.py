@@ -7,9 +7,15 @@ Usage:
     manage.py manage_sync_node issue --name "Lab A" --node-id <uuid>
     manage.py manage_sync_node rotate <node_uuid>
     manage.py manage_sync_node revoke <node_uuid>
+    manage.py manage_sync_node set-exam-key <node_uuid> --public-key-file <pem>
+
+`set-exam-key` (ADR-019 point 3) registers the PUBLIC half of a Node's
+exam encryption key. The operator compares the fingerprint it prints with
+the one `manage.py manage_node_exam_package key` prints on the Node.
 """
 
 import uuid
+from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
 
@@ -22,6 +28,7 @@ from linuxlab.sync.authentication import (
     rotate_node_credential,
 )
 from linuxlab.sync.capabilities import can_receive_sync_events
+from linuxlab.sync.exam_keys import NodeKeyError, register_node_encryption_key
 
 # Fixed, safe, state-free, CLI-owned CommandError text per action
 # (Corrective B Task 5 fix round 2 / I3): never interpolate str(exc) --
@@ -59,9 +66,17 @@ class Command(BaseCommand):
         revoke_parser = subparsers.add_parser("revoke", help="Immediately disable a Node.")
         revoke_parser.add_argument("node_id", type=uuid.UUID)
 
+        exam_key_parser = subparsers.add_parser(
+            "set-exam-key", help="Register the public half of a Node's exam encryption key."
+        )
+        exam_key_parser.add_argument("node_id", type=uuid.UUID)
+        exam_key_parser.add_argument(
+            "--public-key-file", required=True, help="X25519 public key of the Node, in PEM."
+        )
+
         # ADR-016: a privileged credential change may state why; the text is
         # kept in the operations trace, never the secret itself.
-        for sub_parser in (issue_parser, rotate_parser, revoke_parser):
+        for sub_parser in (issue_parser, rotate_parser, revoke_parser, exam_key_parser):
             sub_parser.add_argument("--reason", default="", help="Why (kept in the operations trace).")
 
     def _print_secret_once(self, credential):
@@ -111,3 +126,31 @@ class Command(BaseCommand):
                 raise CommandError(_REVOKE_FAILED_MESSAGE) from None
             self.stdout.write(self.style.SUCCESS(f"revoked {options['node_id']}"))
             return
+
+        if action == "set-exam-key":
+            self._set_exam_key(options)
+            return
+
+    def _set_exam_key(self, options):
+        key_path = Path(options["public_key_file"])
+        try:
+            public_key_pem = key_path.read_bytes()
+        except OSError as exc:
+            raise CommandError(f"cannot read {key_path}: {exc.strerror}") from exc
+        try:
+            registered = register_node_encryption_key(options["node_id"], public_key_pem)
+        except NodeKeyError as exc:
+            # Unlike the credential actions above, nothing here is secret:
+            # the operator is told what was wrong with the key or the Node.
+            raise CommandError(f"exam key not registered: {exc}") from exc
+        self.stdout.write(f"node_id: {registered.node_id}")
+        self.stdout.write(f"fingerprint: {registered.fingerprint}")
+        if registered.unchanged:
+            self.stdout.write("unchanged: this key was already the Node's exam key")
+        if registered.replaced_fingerprint:
+            self.stdout.write(f"replaced: {registered.replaced_fingerprint}")
+        self.stdout.write(
+            self.style.WARNING(
+                "Compare this fingerprint with the one shown on the Node before building a package."
+            )
+        )
