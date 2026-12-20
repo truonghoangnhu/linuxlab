@@ -93,3 +93,49 @@ Replace the `node.example.invalid` placeholder in `node.env` with the
 Node's real classroom DNS name or LAN IP — see
 [configuration.md](configuration.md) for the exact settings to update and
 why they must stay consistent with each other.
+
+## Exam sessions over HTTPS
+
+Every exam route (`/exam/...`) answers only a request that arrived over
+HTTPS. On the plain-HTTP classroom listener (`:8080`) LinuxLab refuses
+them with HTTP 403 and tells the reader to use the `https://` address;
+lessons keep working on either listener. The cookies of an exam page
+(sign-in, form token, workstation) are marked `Secure`, `HttpOnly` and
+`SameSite`, so a browser never sends them over plain HTTP.
+
+The Node's Caddy serves HTTPS under the Node's one fixed name from its own
+local certificate authority — the `tls internal` site in
+`deploy/caddy/Caddyfile.node.example`. No Internet and no public
+certificate are needed.
+
+1. In `/etc/caddy/Caddyfile`, replace `node.example.invalid` in the
+   `tls internal` site with the name (or LAN IP address) the workstations
+   use for this Node, and make sure the same value is in
+   `DJANGO_ALLOWED_HOSTS` in `node.env`. Reload Caddy.
+2. Caddy creates its certificate authority on first start. Its root
+   certificate is the file `pki/authorities/local/root.crt` under Caddy's
+   data directory (with the distribution's Caddy package usually
+   `/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt`).
+   Copy `root.crt` — never `root.key` — to each exam workstation and
+   install it as a trusted certificate authority, once, as part of
+   workstation setup.
+3. Check from a workstation, before the day of the session:
+
+   ```
+   https://<node-name>/exam/unlock/
+   ```
+
+   must open with no certificate warning. A workstation whose browser
+   warns about the certificate does not trust this Node and is not used
+   for a session.
+
+Do not add `header_up X-Forwarded-Proto` or `trusted_proxies` to the
+Caddyfile, and keep Gunicorn bound to `127.0.0.1` as in the systemd unit:
+LinuxLab learns that a request arrived over TLS from the
+`X-Forwarded-Proto` header Caddy sets itself, and Caddy discards the one a
+browser sends.
+
+Back up Caddy's data directory with the Node's other keys: if the
+certificate authority is lost, every workstation needs the new root
+certificate. The whole exam-day procedure is in
+[exam-packages.md](exam-packages.md).

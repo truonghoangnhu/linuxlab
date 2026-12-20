@@ -94,17 +94,26 @@ central.example.org {
 
 Replace `central.example.org` with the real public hostname before use.
 
-`deploy/caddy/Caddyfile.node.example` uses a bare port for a classroom LAN
-with no local DNS/certificate authority (plain HTTP, no automatic TLS):
+`deploy/caddy/Caddyfile.node.example` has two listeners in front of the
+same Gunicorn: a bare port for lessons on a classroom LAN with no local
+DNS/certificate authority (plain HTTP, no automatic TLS), and the Node's
+one fixed name served over HTTPS from Caddy's own local certificate
+authority, for exam sessions:
 
 ```
 :8080 {
 	reverse_proxy 127.0.0.1:8000
 }
+
+node.example.invalid {
+	tls internal
+	reverse_proxy 127.0.0.1:8000
+}
 ```
 
-Replace `:8080` with a real hostname instead to get Caddy's automatic
-HTTPS on the classroom LAN, matching the Central example.
+Replace `node.example.invalid` with the name or LAN IP address the
+workstations use. Exam routes answer only on the HTTPS site; see
+[node.md](node.md) for the root certificate workstations must trust.
 
 ### Environment files
 

@@ -159,6 +159,76 @@ def test_central_caddyfile_represents_https_requirement():
     assert not first_directive_line.startswith("http://")
 
 
+# --- Node exam sessions over HTTPS (ADR-019 point 6) ---------------------
+#
+# Exam routes answer only over TLS. The Node's Caddy serves them from its
+# own internal certificate authority under the Node's one fixed name; the
+# plain-HTTP classroom listener stays for lessons.
+
+
+def _node_caddy_site_blocks() -> dict:
+    """{site address: block body} of the Node Caddyfile example."""
+    text = "\n".join(
+        line
+        for line in NODE_CADDYFILE.read_text().splitlines()
+        if not line.strip().startswith("#")
+    )
+    return {
+        address.strip(): body
+        for address, body in re.findall(r"^(\S[^{\n]*)\{\n(.*?)^\}", text, re.MULTILINE | re.DOTALL)
+    }
+
+
+def _node_exam_site() -> tuple:
+    named = {
+        address: body
+        for address, body in _node_caddy_site_blocks().items()
+        if not address.startswith(":")
+    }
+    assert len(named) == 1, "the Node serves exam sessions under one fixed name"
+    return next(iter(named.items()))
+
+
+def test_node_caddyfile_serves_one_named_site_from_its_internal_authority():
+    address, body = _node_exam_site()
+
+    assert not address.startswith("http://")
+    assert re.search(r"^\s*tls\s+internal\s*$", body, re.MULTILINE), (
+        "the Node's exam site must use Caddy's internal certificate authority"
+    )
+
+
+def test_node_exam_site_proxies_to_the_same_gunicorn():
+    _, body = _node_exam_site()
+    node_port = _bind_port(NODE_SERVICE.read_text()).rsplit(":", 1)[1]
+
+    assert re.search(rf"reverse_proxy\s+127\.0\.0\.1:{node_port}\b", body)
+
+
+def test_node_exam_site_name_is_in_allowed_hosts():
+    address, _ = _node_exam_site()
+    allowed_hosts = _parse_env(NODE_ENV)["DJANGO_ALLOWED_HOSTS"].split(",")
+
+    assert address in allowed_hosts, (
+        "the name workstations use for exam sessions must be in "
+        "DJANGO_ALLOWED_HOSTS or Django rejects the request with HTTP 400"
+    )
+
+
+def test_node_caddyfile_never_overrides_the_forwarded_scheme():
+    """Gunicorn learns whether a request arrived over TLS from the
+    X-Forwarded-Proto header Caddy sets itself. A template that set that
+    header by hand, or told Caddy to trust the client's, would let a
+    plain-HTTP request pass as HTTPS."""
+    text = NODE_CADDYFILE.read_text()
+    directives = "\n".join(
+        line for line in text.splitlines() if not line.strip().startswith("#")
+    )
+
+    assert "X-Forwarded-Proto" not in directives
+    assert "trusted_proxies" not in directives
+
+
 # --- Node classroom-LAN host contract -----------------------------------
 #
 # Node Caddy terminates classroom-LAN HTTP on :8080 and proxies to loopback

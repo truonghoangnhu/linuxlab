@@ -135,8 +135,15 @@ code.
 ## In the exam room: unlock
 
 From a browser on the classroom network the invigilator opens
-`/exam/unlock/` on the Node, picks the package and types the unlock code.
-No sign-in is needed on this page; the code is the authority.
+
+```
+https://<node-name>/exam/unlock/
+```
+
+picks the package and types the unlock code. No sign-in is needed on this
+page; the code is the authority. Exam pages answer only over HTTPS: the
+Node's HTTPS name and the certificate each workstation must trust are set
+up once, as described in [node.md](node.md) ("Exam sessions over HTTPS").
 
 - Before the time lock the Node answers that it is too early, whatever
   code was typed.

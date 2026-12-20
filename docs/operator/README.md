@@ -36,7 +36,8 @@ lifecycle, readiness, safe restart/recovery, HTTPS.
 ## I run a Node classroom deployment
 
 [node.md](node.md) — package activation/runtime, local offline operation,
-the sync worker, safe restart, classroom LAN hostname setup.
+the sync worker, safe restart, classroom LAN hostname setup, HTTPS for
+exam sessions.
 
 ## I'm preparing an exam session
 
