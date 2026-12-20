@@ -166,6 +166,29 @@ def test_node_docs_explain_allowed_hosts_and_public_url_consistency():
     assert "WAGTAILADMIN_BASE_URL" in text
 
 
+# --- exam sessions over HTTPS (ADR-019 point 6) ----------------------------
+
+
+def test_node_docs_explain_https_for_exam_sessions():
+    text = _read("node.md")
+    assert "tls internal" in text
+    assert "root.crt" in text, "node.md must say which certificate workstations install"
+    assert "https://" in text
+    assert "exam-packages.md" in text
+
+
+def test_exam_docs_send_the_invigilator_to_the_https_address():
+    text = _read("exam-packages.md")
+    assert "https://<node-name>/exam/unlock/" in text
+    assert "node.md" in text
+
+
+def test_deployment_doc_shows_both_node_listeners():
+    text = _read("deployment-systemd-caddy.md")
+    assert ":8080 {" in text
+    assert "tls internal" in text
+
+
 # --- central HTTPS ---------------------------------------------------------
 
 

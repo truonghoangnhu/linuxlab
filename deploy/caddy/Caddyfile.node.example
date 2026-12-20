@@ -3,12 +3,33 @@
 # reverse proxy (ADR-008); Gunicorn is never exposed directly to the
 # classroom LAN.
 #
-# Node classroom traffic may be HTTP or HTTPS depending on local
-# infrastructure. This example uses a bare port (plain HTTP, no automatic
-# TLS) for a LAN with no local DNS/certificate authority; replace :8080
-# with a real hostname to get Caddy's automatic HTTPS instead, matching
-# Caddyfile.central.example.
+# Two listeners, one Gunicorn behind both:
+#
+#   :8080                  plain HTTP for lessons, for a LAN with no local
+#                          DNS/certificate authority.
+#   node.example.invalid   HTTPS for exam sessions (ADR-019 point 6).
+#
+# Exam routes (/exam/...) answer only over HTTPS: LinuxLab refuses them on
+# the plain-HTTP listener. Lessons work on either.
 
 :8080 {
+	reverse_proxy 127.0.0.1:8000
+}
+
+# The Node's one fixed name on the classroom LAN. node.example.invalid is a
+# placeholder (the .invalid TLD never resolves): replace it with the name
+# or LAN IP address the workstations use, the same one listed in
+# DJANGO_ALLOWED_HOSTS in node.env.
+#
+# `tls internal` makes Caddy issue the certificate from its own local
+# certificate authority; no Internet is needed. The root certificate of
+# that authority is installed once on every exam workstation -- see
+# docs/operator/exam-packages.md.
+#
+# Do not add header_up X-Forwarded-Proto or trusted_proxies here: Caddy
+# sets X-Forwarded-Proto itself and discards the one a browser sends, and
+# that is how LinuxLab knows a request arrived over TLS.
+node.example.invalid {
+	tls internal
 	reverse_proxy 127.0.0.1:8000
 }
