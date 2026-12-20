@@ -73,7 +73,7 @@ Central trả lời một trong ba kiểu, và chỉ nói điều nó thực s�
 | --- | --- | --- |
 | `Node ĐÃ LƯU; KHÔNG có sự kiện đồng bộ (đồng bộ tắt lúc thao tác)` | Kết quả chỉ nằm tại Node, sẽ không tự gửi | Bật `LINUXLAB_SYNC_ENABLED` trước giờ học lần sau; kết quả cũ đọc tại Node |
 | `Node ĐÃ LƯU; ĐANG CHỜ GỬI lên Central` | Bình thường khi mất mạng | Chờ có mạng và tiến trình đồng bộ chạy |
-| `Node ĐÃ LƯU; ĐÃ HẾT LƯỢT THỬ gửi (dead_letter)` | Kết quả ngừng tự gửi | Tại Node: `manage.py sync_events requeue --event-id <mã sự kiện>` rồi `sync_events --once` |
+| `Node ĐÃ LƯU; ĐÃ HẾT LƯỢT THỬ gửi (dead_letter)` | Kết quả ngừng tự gửi | Tại Node: `manage.py sync_events requeue --event-id <mã sự kiện>` (hoặc `requeue --all` cho mọi kết quả đã ngừng gửi) rồi `sync_events --once` |
 | `Central ĐÃ XÁC NHẬN` | Central đang giữ kết quả | Không |
 
 Giờ nhập ở `--from`/`--to` không kèm múi giờ được hiểu theo giờ vận hành (mặc

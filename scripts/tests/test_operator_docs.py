@@ -25,6 +25,7 @@ REQUIRED_FILES = [
     "troubleshooting.md",
     "phase1-release-checklist.md",
     "exam-packages.md",
+    "exam-results.md",
 ]
 
 # The only release-gate CLI flag that actually exists
@@ -181,6 +182,22 @@ def test_exam_docs_send_the_invigilator_to_the_https_address():
     text = _read("exam-packages.md")
     assert "https://<node-name>/exam/unlock/" in text
     assert "node.md" in text
+
+
+def test_exam_results_doc_covers_the_way_to_central_and_a_long_outage():
+    text = _read("exam-results.md")
+    assert "exam.submission.sealed" in text
+    assert "manage_node_exam_results queue --session" in text
+    assert "manage_central_exam_results receive" in text
+    assert "sync_events requeue --all --event-type-prefix exam." in text
+    assert "sync-operations.md" in text
+
+
+def test_sync_doc_shows_how_to_requeue_all_dead_letters():
+    text = _read("sync-operations.md")
+    assert "sync_events requeue --all" in text
+    assert "--event-type-prefix" in text
+    assert "exam-results.md" in text
 
 
 def test_deployment_doc_shows_both_node_listeners():

@@ -30,6 +30,7 @@ from linuxlab.assessment.default_registry import build_default_question_registry
 from linuxlab.assessment.services import question_choice_ids
 from linuxlab.exam.events import SYSTEM_ACTOR, record_event
 from linuxlab.exam.models import ExamAttempt, ExamSession
+from linuxlab.exam.results import queue_result
 from linuxlab.exam.submissions import get_submission, seal_attempt
 
 # Why an attempt ended: the candidate handed in, or the time ran out.
@@ -277,7 +278,11 @@ def _end_attempt(locked_session, attempt, *, reason, ended_at, actor, details, w
         workstation=workstation,
         details=details,
     )
-    return seal_attempt(locked_session, attempt)
+    submission = seal_attempt(locked_session, attempt)
+    # Its result is queued for Central in this same transaction (ADR-017
+    # point 8); the seal does not depend on it.
+    queue_result(locked_session, submission)
+    return submission
 
 
 def end_due_attempts(locked_session, now):

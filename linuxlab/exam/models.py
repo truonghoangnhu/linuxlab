@@ -597,6 +597,83 @@ class ExamGrading(models.Model):
         raise ValueError(_GRADING_FIXED)
 
 
+_RECEIVED_READ_ONLY = (
+    "an ExamReceivedSubmission is a read-only copy of what a Node sealed; "
+    "it is never changed or deleted"
+)
+_RECEIVED_ONE_WRITER = (
+    "ExamReceivedSubmission is written only by the receiving of linuxlab.exam.results"
+)
+
+
+class ExamReceivedSubmissionQuerySet(models.QuerySet):
+    """Blocks every bulk write path of ExamReceivedSubmission (the
+    ImmutableArtifactQuerySet pattern). Reads are untouched."""
+
+    def bulk_create(self, objs, *args, **kwargs):
+        raise ValueError(_RECEIVED_ONE_WRITER)
+
+    def update(self, **kwargs):
+        raise ValueError(_RECEIVED_READ_ONLY)
+
+    def bulk_update(self, objs, fields, *args, **kwargs):
+        raise ValueError(_RECEIVED_READ_ONLY)
+
+    def delete(self):
+        raise ValueError(_RECEIVED_READ_ONLY)
+
+
+class ExamReceivedSubmission(models.Model):
+    """Central's copy of one submission a Node sealed (Phase 2 backlog
+    E12; ADR-017 point 8; requirement R28; invariant 15). One row per
+    submission `public_id` and per attempt, written once from the sync
+    event `exam.submission.sealed` and never again: a second event for the
+    same submission stores nothing, and one that disagrees with the copy
+    is left unprocessed in the Inbox as evidence.
+
+    `sealed` is the Node's ExamSubmission.payload as sent and
+    `content_hash` its SHA-256, checked on receipt. `grading` is the
+    outcome of the grading that was in force on the Node when the event
+    was queued. The copy names the session, the candidate and the attempt
+    by public_id only -- no name -- and refers to no local row, so a
+    result is kept even where Central does not hold its session.
+
+    Every ordinary ORM write, update and delete is rejected here.
+    """
+
+    submission_public_id = models.UUIDField(unique=True, editable=False)
+    attempt_public_id = models.UUIDField(unique=True, editable=False)
+    session_public_id = models.UUIDField(db_index=True, editable=False)
+    candidate_public_id = models.UUIDField(editable=False)
+    # The Node that sent it, as Central authenticated it, and the sync
+    # event that carried it.
+    source_node_id = models.UUIDField(editable=False)
+    event_id = models.UUIDField(editable=False)
+    content_hash = models.CharField(max_length=64)
+    sealed = models.JSONField()
+    sealed_at = models.DateTimeField()
+    sealed_how = models.CharField(max_length=20)
+    grading_number = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    graded_at = models.DateTimeField()
+    grading = models.JSONField()
+    score = models.DecimalField(max_digits=10, decimal_places=4)
+    max_score = models.DecimalField(max_digits=10, decimal_places=4)
+    received_at = models.DateTimeField()
+
+    objects = models.Manager.from_queryset(ExamReceivedSubmissionQuerySet)()
+
+    class Meta:
+        base_manager_name = "objects"
+
+    def save(self, *args, **kwargs):
+        if self._state.adding:
+            raise ValueError(_RECEIVED_ONE_WRITER)
+        raise ValueError(_RECEIVED_READ_ONLY)
+
+    def delete(self, *args, **kwargs):
+        raise ValueError(_RECEIVED_READ_ONLY)
+
+
 class ExamPackageImportQuerySet(models.QuerySet):
     def delete(self):
         raise ValueError("ExamPackageImport is never deleted: it is part of the session's record")

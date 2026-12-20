@@ -7,6 +7,9 @@ Usage:
     manage.py sync_events          # continuous loop, for service-manager use
     manage.py sync_events requeue --event-id <EVENT_UUID>
                                     # explicit reset of one dead_letter row
+    manage.py sync_events requeue --all [--event-type-prefix exam.]
+                                    # explicit reset of every dead_letter row,
+                                    # or of one family of events (Phase 2 E12)
 
 No background thread runs inside the Django web process (T14-D02);
 this is a separate, explicitly supervised process. `requeue` is mutually
@@ -26,7 +29,12 @@ from linuxlab.ops import reports as ops_reports
 from linuxlab.ops import trace
 from linuxlab.ops.commands import traced_command
 from linuxlab.sync.configuration import SyncConfigurationError, load_sync_configuration
-from linuxlab.sync.outbox import OutboxRequeueError, flush_outbox, requeue_outbox_message
+from linuxlab.sync.outbox import (
+    OutboxRequeueError,
+    flush_outbox,
+    requeue_dead_letters,
+    requeue_outbox_message,
+)
 from linuxlab.sync.transports import HttpSyncTransport
 
 _IDLE_SLEEP_SECONDS = 5
@@ -93,8 +101,20 @@ class Command(BaseCommand):
         parser.add_argument(
             "--event-id",
             default=None,
-            help="Outbox event_id (UUID) to reset. Required with, and only with, "
-            "the 'requeue' action.",
+            help="Outbox event_id (UUID) to reset. Only with the 'requeue' action, "
+            "which needs either this or --all.",
+        )
+        parser.add_argument(
+            "--all",
+            action="store_true",
+            dest="all_dead_letters",
+            help="With 'requeue': reset every dead_letter Outbox row instead of one.",
+        )
+        parser.add_argument(
+            "--event-type-prefix",
+            default=None,
+            help="With 'requeue --all': reset only the dead_letter rows whose event "
+            "type begins with this text, for example 'exam.'.",
         )
 
     def _load_configuration(self):
@@ -180,6 +200,18 @@ class Command(BaseCommand):
         if options.get("once"):
             raise CommandError("requeue is mutually exclusive with --once")
         raw_event_id = options.get("event_id")
+        prefix = options.get("event_type_prefix")
+        if options.get("all_dead_letters"):
+            if raw_event_id is not None:
+                raise CommandError("--all and --event-id are mutually exclusive")
+            try:
+                requeued = requeue_dead_letters(event_type_prefix=prefix)
+            except OutboxRequeueError as exc:
+                raise CommandError(str(exc)) from None
+            self.stdout.write(f"requeued {requeued} dead-lettered events")
+            return
+        if prefix is not None:
+            raise CommandError("--event-type-prefix requires --all")
         # Semantic presence check: an omitted --event-id is None; a
         # SUPPLIED but empty "--event-id \"\"" is "" -- distinct cases
         # (Fix Round 1 I1). Only the former is "requeue requires
@@ -210,6 +242,10 @@ class Command(BaseCommand):
         # silently falling through into ordinary worker execution.
         if options.get("event_id") is not None:
             raise CommandError("--event-id requires the requeue action")
+        if options.get("all_dead_letters"):
+            raise CommandError("--all requires the requeue action")
+        if options.get("event_type_prefix") is not None:
+            raise CommandError("--event-type-prefix requires the requeue action")
 
         configuration = self._load_configuration()
         transport = self._build_transport(configuration)

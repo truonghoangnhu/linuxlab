@@ -148,8 +148,8 @@ DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py shell -
 
 ## Requeue
 
-`dead_letter` is terminal until an operator explicitly resets the event,
-one event at a time, by its `event_id`:
+`dead_letter` is terminal until an operator explicitly resets the event.
+One event, by its `event_id`:
 
 ```
 DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py sync_events requeue --event-id <event_uuid>
@@ -161,6 +161,20 @@ it. Central ingestion is idempotent per `event_id`, so requeueing an
 event Central already holds does not create a duplicate. Fix the cause
 first (connectivity, credential, version mismatch) — requeueing into the
 same fault only dead-letters the event again.
+
+After a long outage, reset every dead-lettered event with one command, or
+only one family of events by the beginning of its event type:
+
+```
+DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py sync_events requeue --all
+DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py sync_events requeue --all --event-type-prefix exam.
+```
+
+It prints `requeued <n> dead-lettered events`. Each row is reset exactly
+as `--event-id` resets one; rows in any other state are left alone, and
+nothing is sent by the command. `--all` and `--event-id` cannot be
+combined. Exam results are covered in
+[exam-results.md](exam-results.md).
 
 ## HTTP 400 vs 413
 
