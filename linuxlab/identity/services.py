@@ -19,14 +19,75 @@ def _clean_text(value, label, limit):
     return value
 
 
-def create_learning_context(*, kind, name):
+def _public_id(value):
+    try:
+        return uuid.UUID(str(value))
+    except ValueError:
+        raise ValueError("public_id is not a UUID") from None
+
+
+def create_learning_context(*, kind, name, public_id=None):
     """A new context that role assignments can be scoped to (spec 11.3).
     Other modules create their contexts here instead of writing the model
-    (ADR-011); `kind` says what the context is, e.g. "exam_session"."""
-    return LearningContext.objects.create(
-        kind=_clean_text(kind, "context kind", _CONTEXT_KIND_LIMIT),
-        name=_clean_text(name, "context name", _CONTEXT_NAME_LIMIT),
-    )
+    (ADR-011); `kind` says what the context is, e.g. "exam_session".
+
+    `public_id` is given only when the context already has an identity on
+    another instance -- a session planned on Central and installed on a
+    Node (ADR-018 point 4). An identity is used once: ValueError when a
+    context with it exists here."""
+    fields = {
+        "kind": _clean_text(kind, "context kind", _CONTEXT_KIND_LIMIT),
+        "name": _clean_text(name, "context name", _CONTEXT_NAME_LIMIT),
+    }
+    if public_id is None:
+        return LearningContext.objects.create(**fields)
+    public_id = _public_id(public_id)
+    with transaction.atomic():
+        context, created = LearningContext.objects.get_or_create(public_id=public_id, defaults=fields)
+        if not created:
+            raise ValueError(f"a context with public_id {public_id} already exists")
+        return context
+
+
+# Django keeps a family name in at most this many characters; a staff
+# member's whole display name is stored there.
+_DISPLAY_NAME_LIMIT = 150
+
+
+def ensure_staff_account(*, public_id, display_name):
+    """The account of a staff member named in an exam package, on the
+    instance that opens the package (ADR-018 point 4).
+
+    When no account has this public_id, one is created that carries the
+    public_id and the display name and nothing else: its password is
+    UNUSABLE -- nobody signs in with it -- and it has no e-mail address
+    and no rights of its own. When one exists and has no usable password,
+    its display name follows the package. An account that does sign in
+    with a password is returned untouched.
+
+    No password or password hash is accepted here, by design (invariant
+    14)."""
+    public_id = _public_id(public_id)
+    if not isinstance(display_name, str) or not display_name.strip():
+        raise ValueError("display name must be text and must not be empty")
+    display_name = display_name.strip()
+    if len(display_name) > _DISPLAY_NAME_LIMIT:
+        raise ValueError(f"display name is longer than {_DISPLAY_NAME_LIMIT} characters")
+    with transaction.atomic():
+        account = Account.objects.select_for_update().filter(public_id=public_id).first()
+        if account is None:
+            account = Account(
+                public_id=public_id,
+                username=f"exam-staff-{public_id}",
+                last_name=display_name,
+            )
+            account.set_unusable_password()
+            account.save()
+        elif not account.has_usable_password():
+            account.first_name = ""
+            account.last_name = display_name
+            account.save(update_fields=["first_name", "last_name"])
+        return account
 
 
 def assign_role(*, account, role, context):
@@ -73,6 +134,14 @@ def get_account(public_id):
     except ValueError:
         return None
     return Account.objects.filter(public_id=public_id).first()
+
+
+def get_account_by_username(username):
+    """The account that signs in under exactly this name, or None. For an
+    operator command that is told on whose behalf it acts."""
+    if not isinstance(username, str) or not username:
+        return None
+    return Account.objects.filter(username=username).first()
 
 
 def ensure_learner(account):

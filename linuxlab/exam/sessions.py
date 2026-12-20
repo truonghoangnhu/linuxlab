@@ -16,6 +16,7 @@ import csv
 import hashlib
 import io
 import re
+import uuid
 
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
@@ -248,6 +249,18 @@ def import_roster(session, data, *, actor):
             details={"candidates": len(candidates), "file_sha256": file_sha256.hexdigest()},
         )
         return candidates
+
+
+def get_exam_session(public_id):
+    """The session with this public_id, or None -- also for anything that
+    is not a UUID."""
+    if public_id is None:
+        return None
+    try:
+        public_id = uuid.UUID(str(public_id))
+    except ValueError:
+        return None
+    return ExamSession.objects.filter(public_id=public_id).first()
 
 
 def get_candidate(session, candidate_number):

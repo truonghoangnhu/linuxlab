@@ -38,6 +38,12 @@ lifecycle, readiness, safe restart/recovery, HTTPS.
 [node.md](node.md) — package activation/runtime, local offline operation,
 the sync worker, safe restart, classroom LAN hostname setup.
 
+## I'm preparing an exam session
+
+[exam-packages.md](exam-packages.md) — the Node's exam encryption key,
+building the encrypted exam package on Central, importing it on the Node,
+and unlocking it in the exam room with the unlock code.
+
 ## I need to back up or recover a deployment
 
 [backup-restore.md](backup-restore.md) — database dump/restore procedure,

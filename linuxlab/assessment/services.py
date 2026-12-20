@@ -1,4 +1,6 @@
-from django.db import transaction
+import uuid
+
+from django.db import IntegrityError, transaction
 from django.db.models import OuterRef, Subquery
 from django.utils import timezone
 
@@ -91,6 +93,69 @@ def publish_question_version(question_version, registry):
         locked_version.published_at = timezone.now()
         locked_version.save()
         return locked_version
+
+
+# The name of a question that reached this instance inside a package. A
+# question's name is authoring metadata and does not travel.
+_INSTALLED_QUESTION_NAME = "Installed from a package"
+
+
+def install_question_version(
+    *, question_public_id, version, type_key, content, answer_key, scoring, classification, registry
+):
+    """Make exactly this published question version exist on this
+    instance, under the identity and the number it has where it was
+    authored, and return it. For a Node opening an exam package (Phase 2
+    backlog E11; ADR-019 point 4): the caller hands over what it took
+    from a VERIFIED package, never anything a person typed.
+
+    The version is checked by its type's provider as at publishing. When
+    it exists already, published and with the same content, nothing
+    changes. When it exists with any difference -- or as an unpublished
+    draft -- ValueError: a published version is never overwritten.
+    """
+    try:
+        question_public_id = uuid.UUID(str(question_public_id))
+    except ValueError:
+        raise ValueError("question_public_id is not a UUID") from None
+    if type(version) is not int or version < 1:
+        raise ValueError("version must be a whole number from 1")
+    classified = _clean_classification(classification)
+    registry.get(type_key).validate(content, answer_key, scoring)
+    fields = {
+        "type_key": type_key,
+        "content": content,
+        "answer_key": answer_key,
+        "scoring": scoring,
+        **classified,
+    }
+
+    with transaction.atomic():
+        try:
+            with transaction.atomic():
+                question, _ = Question.objects.get_or_create(
+                    public_id=question_public_id, defaults={"name": _INSTALLED_QUESTION_NAME}
+                )
+        except IntegrityError:
+            # Another transaction installed the question first.
+            question = Question.objects.get(public_id=question_public_id)
+        # The question row is the mutex for its versions, as in
+        # create_question_version().
+        locked_question = Question.objects.select_for_update().get(pk=question.pk)
+        existing = QuestionVersion.objects.filter(question=locked_question, version=version).first()
+        if existing is None:
+            return QuestionVersion.objects.create(
+                question=locked_question, version=version, published_at=timezone.now(), **fields
+            )
+        if not existing.is_published:
+            raise ValueError(
+                f"question {question_public_id} v{version} exists here and is not published"
+            )
+        if any(getattr(existing, name) != value for name, value in fields.items()):
+            raise ValueError(
+                f"question {question_public_id} v{version} already exists with different content"
+            )
+        return existing
 
 
 def get_question_version(question_public_id, version):

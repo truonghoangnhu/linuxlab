@@ -48,6 +48,7 @@ restrictive permissions (`0600`) they carry in production:
 
 - `/etc/linuxlab/central.env` / `/etc/linuxlab/node.env`
 - `/etc/linuxlab/keys/package-signing.key` (Central only)
+- `/etc/linuxlab/keys/exam-encryption.key` (Node only, where exam sessions are conducted)
 
 Never commit any of these to Git, and never place them in the same backup
 artifact as a database dump.

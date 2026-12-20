@@ -7,6 +7,7 @@ linuxlab.assessment and are reached through its public functions only.
 
 import hashlib
 import json
+import uuid
 
 from django.db import models, transaction
 
@@ -104,3 +105,41 @@ def freeze_exam_version(exam, *, blueprint_public_id, duration_minutes, seed=Non
 
 def get_exam_version(exam_public_id, version):
     return ExamVersion.objects.get(exam__public_id=exam_public_id, version=version)
+
+
+def install_exam_version(payload, content_hash):
+    """Make exactly this frozen exam version exist on this instance, under
+    the identity it has where it was frozen, and return it. For a Node
+    opening an exam package (Phase 2 backlog E11): `payload` and
+    `content_hash` come from a VERIFIED package.
+
+    The hash is recomputed and must match. When the version exists here
+    with the same hash, nothing changes; with another hash, ValueError --
+    a frozen version is never overwritten.
+    """
+    if not isinstance(payload, dict) or payload.get("format_version") != FORMAT_VERSION:
+        raise ValueError("unsupported exam version format")
+    if _content_hash(payload) != content_hash:
+        raise ValueError("the exam version does not match its content hash")
+    exam_public_id = uuid.UUID(str(payload["exam_public_id"]))
+    version = payload["version"]
+    name = payload["name"]
+    if type(version) is not int or version < 1:
+        raise ValueError("exam version number must be a whole number from 1")
+    if not isinstance(name, str) or not name.strip() or len(name) > _NAME_LIMIT:
+        raise ValueError("exam name must be text that fits")
+    with transaction.atomic():
+        exam, _ = Exam.objects.get_or_create(public_id=exam_public_id, defaults={"name": name})
+        locked_exam = Exam.objects.select_for_update().get(pk=exam.pk)
+        existing = ExamVersion.objects.filter(exam=locked_exam, version=version).first()
+        if existing is not None:
+            if existing.content_hash != content_hash:
+                raise ValueError(
+                    f"exam {exam_public_id} v{version} already exists with different content"
+                )
+            return existing
+        frozen = ExamVersion(
+            exam=locked_exam, version=version, payload=payload, content_hash=content_hash
+        )
+        models.Model.save_base(frozen, force_insert=True)
+        return frozen
