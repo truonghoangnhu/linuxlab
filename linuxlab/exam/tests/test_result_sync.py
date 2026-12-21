@@ -65,6 +65,7 @@ from linuxlab.ops.models import Incident
 from linuxlab.ops.tests._world import HttpBridgeTransport
 from linuxlab.sync import registry
 from linuxlab.sync.authentication import issue_node_registration
+from linuxlab.sync.dead_letters import dead_letter_summary
 from linuxlab.sync.enqueue import enqueue_sync_event
 from linuxlab.sync.models import (
     INBOX_FAILED,
@@ -103,21 +104,23 @@ def node_and_central(settings):
     settings.PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 
 
-@pytest.fixture
-def paper():
+def _paper(option_ids=("a", "b", "c", "d"), correct_index=None):
     """A frozen paper of 8 questions worth 1.25 points each, and its
-    answer key: question public_id (text) -> correct option."""
+    answer key: question public_id (text) -> correct option. The options
+    carry `option_ids`; the correct one differs from question to question
+    unless `correct_index` fixes it."""
     question_registry = build_default_question_registry()
+    options = [{"id": option_id, "text": f"phương án {n}"} for n, option_id in enumerate(option_ids)]
     key = {}
     number = 0
     for level in QUESTION_LEVELS:
         for _ in range(2):
-            correct = "abcd"[number % 4]
+            correct = option_ids[number % 4 if correct_index is None else correct_index]
             question = create_question(name=f"q{number}")
             version = create_question_version(
                 question,
                 "single_choice",
-                {"prompt": f"Câu hỏi số {number}?", "options": OPTIONS},
+                {"prompt": f"Câu hỏi số {number}?", "options": options},
                 {"correct_option_id": correct},
                 {"max_score": 1},
                 classification={"subject": "Tin học", "grade": "10", "topic": "T", "level": level},
@@ -144,14 +147,18 @@ def paper():
 
 
 @pytest.fixture
+def paper():
+    return _paper()
+
+
+@pytest.fixture
 def teacher():
     account = Account.objects.create_user(username="giao-vien")
     assign_role(account=account, role=Role.INSTRUCTOR, context=None)
     return account
 
 
-@pytest.fixture
-def running(paper, teacher):
+def _run_session(paper, teacher):
     """A session with two candidates signed in and the paper released;
     with it, the plain access codes and the answer key."""
     exam_version, key = paper
@@ -172,6 +179,11 @@ def running(paper, teacher):
         sign_in_candidate(session, number, code)
     release_paper(session, actor=invigilator)
     return session, codes, key
+
+
+@pytest.fixture
+def running(paper, teacher):
+    return _run_session(paper, teacher)
 
 
 def _attempt(session, number="001"):
@@ -606,7 +618,7 @@ _GRADED = ["grading", "outcome", "items", 0]
         _set([*_ITEM, "choice_order"], "abcd"),
         _set([*_ITEM, "choice_order"], ["a", 2]),
         _set([*_ITEM, "choice_order"], ["a", "a"]),
-        _set([*_ITEM, "choice_order"], ["x" * 101]),
+        _set([*_ITEM, "choice_order"], [" "]),
         # the answers
         _set(["sealed", "answers", "candidate_name"], {"selected_option_id": "a"}),
         _set(["sealed", "answers", str(uuid.uuid4())], {"selected_option_id": "a"}),
@@ -685,6 +697,77 @@ def test_central_does_not_store_a_name_slipped_into_the_grading(running, setting
     assert not InboxMessage.objects.filter(event_id=event_id).exists()
     assert not ExamReceivedSubmission.objects.exists()
     assert OutboxMessage.objects.get(event_id=event_id).state == OUTBOX_DEAD_LETTER
+    # ... and a bulk requeue does not send the same refused data again (F06).
+    assert dead_letter_summary() == {"invalid_payload": 1}
+    assert requeue_dead_letters(event_type_prefix="exam.") == 0
+    assert OutboxMessage.objects.get(event_id=event_id).state == OUTBOX_DEAD_LETTER
+
+
+# --- choice ids are whatever a published question holds (review F05) -----------------------
+
+
+def _long_id_session(teacher, length):
+    """Every question's first option has an id of `length` characters and
+    is the correct one; the others are "b", "c", "d"."""
+    long_id = "x" * length
+    return (*_run_session(_paper((long_id, "b", "c", "d"), correct_index=0), teacher), long_id)
+
+
+@pytest.mark.parametrize("length", [100, 101, 255, 1000])
+@pytest.mark.parametrize("picked", [True, False])
+def test_a_paper_whose_choice_ids_are_long_reaches_central(teacher, length, picked):
+    """Regression (review of de6d690, F05): assessment sets no length for
+    an option id, and the sync contract refused one of 101 characters --
+    INVALID_PAYLOAD, a dead letter and no copy on Central. The whole way:
+    question, publication, frozen paper, session, answers, seal, grading,
+    Outbox, Inbox, Central's copy."""
+    session, _, key, long_id = _long_id_session(teacher, length)
+    attempt = _attempt(session)
+    for question in key:
+        save_response(
+            attempt,
+            question,
+            {"selected_option_id": long_id if picked else "b"},
+            save_id=uuid.uuid4(),
+        )
+    submission = hand_in_attempt(attempt)
+
+    summary = _flush(_online())
+
+    assert (summary.delivered, summary.dead_lettered) == (1, 0)
+    assert _outbox()[0].state == OUTBOX_DELIVERED
+    copy_ = ExamReceivedSubmission.objects.get()
+    assert copy_.sealed == submission.payload
+    assert copy_.content_hash == submission.content_hash == submission_content_hash(copy_.sealed)
+    assert copy_.score == (Decimal(10) if picked else Decimal(0))
+    assert set(copy_.sealed["answers"][next(iter(key))].values()) == {long_id if picked else "b"}
+    assert long_id in copy_.sealed["variant"]["sections"][0]["items"][0]["choice_order"]
+    assert "correct_option_id" not in json.dumps(_outbox()[0].payload)
+
+
+def test_long_choice_ids_do_not_loosen_the_contract(teacher):
+    session, _, key, long_id = _long_id_session(teacher, 101)
+    wire = _wire(_hand_in(session, key))
+    results.SUBMISSION_SEALED_V1.validate_payload(wire)
+
+    def refused(change):
+        payload = copy.deepcopy(wire)
+        change(payload)
+        with pytest.raises(ValueError, match=r"exam\.submission\.sealed"):
+            results.SUBMISSION_SEALED_V1.validate_payload(payload)
+
+    # an option that is not one of the question's, however like one it looks
+    refused(lambda payload: _first_answer(payload).update(selected_option_id=long_id + "x"))
+    refused(lambda payload: _first_answer(payload).update(selected_option_id="y" * 101))
+    # a field outside the allow-list
+    refused(lambda payload: _first_answer(payload).update(candidate_name="Nguyễn Văn Thử"))
+    refused(_set([*_ITEM, "answer_key"], {"correct_option_id": long_id}))
+    refused(_set(["grading", "outcome", "candidate_name"], "Nguyễn Văn Thử"))
+    # what assessment itself would not publish as an option id
+    refused(_set([*_ITEM, "choice_order"], [long_id, "b", "c", " "]))
+    refused(_set([*_ITEM, "choice_order"], [long_id, "b", "c", ""]))
+    refused(_set([*_ITEM, "choice_order"], [long_id, "b", "c", 4]))
+    refused(_set([*_ITEM, "choice_order"], [long_id, "b", "c", "b"]))
 
 
 def test_the_contract_refuses_what_is_not_an_object():

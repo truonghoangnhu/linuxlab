@@ -468,29 +468,3 @@ def test_existing_worker_forms_are_unaffected_by_the_requeue_action(settings):
 
     assert flush.call_count == 1
 
-
-def _report_of(summary, settings):
-    _configure_sync_settings(settings)
-    out, err = io.StringIO(), io.StringIO()
-    with (
-        patch(
-            "linuxlab.sync.management.commands.sync_events.flush_outbox",
-            return_value=summary,
-        ),
-        patch.object(Command, "_build_transport", return_value=object()),
-    ):
-        call_command("sync_events", "--once", stdout=out, stderr=err)
-    return err.getvalue()
-
-
-def test_the_worker_warns_the_operator_when_events_stop_being_retried(settings):
-    """Phase 2 backlog E12 (requirement R29): a dead letter is said out
-    loud, with the one command that puts them all back."""
-    warning = _report_of(FlushSummary(claimed=3, dead_lettered=2), settings)
-
-    assert "2 event(s) stopped being retried (dead_letter)" in warning
-    assert "sync_events requeue --all" in warning
-
-
-def test_the_worker_does_not_warn_about_dead_letters_when_there_are_none(settings):
-    assert "dead_letter" not in _report_of(FlushSummary(claimed=3, delivered=3), settings)

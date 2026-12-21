@@ -203,6 +203,17 @@ def test_sync_doc_shows_how_to_requeue_all_dead_letters():
     assert "exam-results.md" in text
 
 
+def test_sync_doc_tells_causes_of_dead_letters_apart():
+    """Review finding F06: a requeue is the answer to an outage only."""
+    text = _read("sync-operations.md")
+    for cause in ("outage", "authentication", "protocol", "invalid_payload", "rejected"):
+        assert f"| `{cause}` |" in text
+    assert "sync_events requeue --all --cause authentication" in text
+    assert "Do not requeue" in text
+    assert "INVALID_PAYLOAD" in text
+    assert "INVALID_PAYLOAD" in _read("exam-results.md")
+
+
 def test_deployment_doc_shows_both_node_listeners():
     text = _read("deployment-systemd-caddy.md")
     assert ":8080 {" in text

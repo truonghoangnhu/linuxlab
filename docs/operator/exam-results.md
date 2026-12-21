@@ -22,7 +22,9 @@ Central refuses an event that holds any other field, wherever it sits, or
 whose grading does not add up to its own items; such an event is rejected
 on arrival and becomes a `dead_letter` on the sending Node
 (`SYNC_DEAD_LETTER_REJECTED`), which points at a version mismatch or a
-fault on that Node. Version 1 carries single-choice answers only.
+fault on that Node, and is investigated, not requeued. Version 1 carries
+single-choice answers only; a choice id is whatever the published
+question holds — any non-blank text, of any length.
 
 The event is put in the Node's sync Outbox in the same database
 transaction that seals the attempt: a sealed submission and its queued
@@ -105,7 +107,8 @@ results in `dead_letter`: intact on the Node, but no longer sent on their
 own.
 
 The Node says so when it happens: the sync worker writes a warning to its
-log (`... event(s) stopped being retried (dead_letter) ...`), and each
+log (`... event(s) stopped being retried (dead_letter), cause: outage ...`,
+with what to do first), and each
 result that stopped is recorded on the Node as an incident with the code
 `SYNC_DEAD_LETTER_TRANSIENT`, which `ops_lookup` shows (see
 [Khi LinuxLab báo lỗi, tra ở đâu?](khi-linuxlab-bao-loi-tra-o-dau.md)).
@@ -120,6 +123,14 @@ DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py sync_ev
 It prints `requeued <n> dead-lettered events`. The next worker cycle
 delivers them; Central keeps one copy per submission even if some had
 already arrived.
+
+That command takes only what the outage stopped. A result Central
+**rejected** — `INVALID_PAYLOAD`, or any other permanent rejection — is
+not requeued by it and must not be resent as it is: the same data gets
+the same answer. The worker's warning and the command's error output name
+each such group and its first response; the table is in
+[sync-operations.md](sync-operations.md) ("Why an event stopped, and what
+to do"). The sealed submission itself is intact on the Node either way.
 
 To avoid the dead letters altogether for a session known to be offline,
 stop the sync worker for its duration and start it afterwards: an event

@@ -229,7 +229,11 @@ def _validate_variant(variant):
             if not isinstance(choices, list):
                 _refuse("variant item choice_order must be a list")
             for choice in choices:
-                _label(choice, "variant item choice id")
+                # The rule of the question types themselves (assessment's
+                # single-choice provider): any non-blank text, of any
+                # length. A published question is never refused here.
+                if not isinstance(choice, str) or not choice.strip():
+                    _refuse("variant item choice id must be a non-blank text")
             if len(set(choices)) != len(choices):
                 _refuse("variant item choice_order names a choice twice")
             if question in questions:

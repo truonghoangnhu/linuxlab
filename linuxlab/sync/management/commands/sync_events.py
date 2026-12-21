@@ -8,8 +8,11 @@ Usage:
     manage.py sync_events requeue --event-id <EVENT_UUID>
                                     # explicit reset of one dead_letter row
     manage.py sync_events requeue --all [--event-type-prefix exam.]
-                                    # explicit reset of every dead_letter row,
-                                    # or of one family of events (Phase 2 E12)
+                                  [--cause outage|authentication]
+                                    # explicit reset of the dead_letter rows an
+                                    # outage left (or a refused credential), all
+                                    # or one family of events (Phase 2 E12);
+                                    # never the events Central rejected
 
 No background thread runs inside the Django web process (T14-D02);
 this is a separate, explicitly supervised process. `requeue` is mutually
@@ -29,6 +32,12 @@ from linuxlab.ops import reports as ops_reports
 from linuxlab.ops import trace
 from linuxlab.ops.commands import traced_command
 from linuxlab.sync.configuration import SyncConfigurationError, load_sync_configuration
+from linuxlab.sync.dead_letters import (
+    BULK_REQUEUE_CATEGORIES,
+    CAUSE_OUTAGE,
+    dead_letter_guidance,
+    dead_letter_summary,
+)
 from linuxlab.sync.outbox import (
     OutboxRequeueError,
     flush_outbox,
@@ -108,7 +117,17 @@ class Command(BaseCommand):
             "--all",
             action="store_true",
             dest="all_dead_letters",
-            help="With 'requeue': reset every dead_letter Outbox row instead of one.",
+            help="With 'requeue': reset the dead_letter Outbox rows of one cause "
+            "(see --cause) instead of one row.",
+        )
+        parser.add_argument(
+            "--cause",
+            default=None,
+            choices=sorted(BULK_REQUEUE_CATEGORIES),
+            help="With 'requeue --all': which dead letters to reset -- 'outage' "
+            "(the default: retries ran out while Central was unreachable) or "
+            "'authentication' (the Node credential was refused and is now fixed). "
+            "Events Central permanently rejected are never reset in bulk.",
         )
         parser.add_argument(
             "--event-type-prefix",
@@ -146,17 +165,12 @@ class Command(BaseCommand):
             f"auth_fault={summary.auth_fault} protocol_fault={summary.protocol_fault}"
         )
         if summary.dead_lettered:
-            # Phase 2 backlog E12 (requirement R29): an event that stopped
-            # being retried needs the operator, so say it where the
-            # operator reads, with the one command that puts them all back.
-            self.stderr.write(
-                self.style.WARNING(
-                    f"sync_events: {summary.dead_lettered} event(s) stopped being retried "
-                    "(dead_letter); they are intact on this Node but will not be sent "
-                    "again on their own -- once Central is reachable, run "
-                    "'sync_events requeue --all'"
-                )
-            )
+            # Phase 2 backlog E12 (requirement R29; review finding F06): an
+            # event that stopped being retried needs the operator, so say
+            # it where the operator reads -- per cause, because what to do
+            # differs: after an outage a requeue, after a rejection an
+            # investigation and no blind resend.
+            self._warn_dead_letters("stopped being retried (dead_letter)")
         if summary.protocol_fault:
             # Corrective B Task 8: a deterministic 400 (PERMANENT_REJECTION)
             # means Central rejected the request itself as malformed --
@@ -170,6 +184,21 @@ class Command(BaseCommand):
                     "the claimed event(s) in that batch were dead-lettered and this "
                     "will not resolve on its own -- investigate the Node/Central "
                     "protocol version mismatch or a local batching defect"
+                )
+            )
+
+    def _warn_dead_letters(self, what, *, skip=()):
+        """One stderr line per cause of the business dead letters this
+        Node holds (the ops module re-arms its own): how many, and the
+        first response of linuxlab.sync.dead_letters for that cause."""
+        waiting = dead_letter_summary(exclude_event_type_prefix=ops_reports.OPS_EVENT_PREFIX)
+        for cause, count in waiting.items():
+            if cause in skip:
+                continue
+            self.stderr.write(
+                self.style.WARNING(
+                    f"sync_events: {count} event(s) {what}, cause: {cause}. "
+                    f"{dead_letter_guidance(cause)}"
                 )
             )
 
@@ -216,14 +245,19 @@ class Command(BaseCommand):
         if options.get("all_dead_letters"):
             if raw_event_id is not None:
                 raise CommandError("--all and --event-id are mutually exclusive")
+            cause = options.get("cause") or CAUSE_OUTAGE
             try:
-                requeued = requeue_dead_letters(event_type_prefix=prefix)
+                requeued = requeue_dead_letters(event_type_prefix=prefix, cause=cause)
             except OutboxRequeueError as exc:
                 raise CommandError(str(exc)) from None
             self.stdout.write(f"requeued {requeued} dead-lettered events")
+            # What a bulk requeue does not take is said, with what to do.
+            self._warn_dead_letters("not requeued, still dead_letter", skip=(cause,))
             return
         if prefix is not None:
             raise CommandError("--event-type-prefix requires --all")
+        if options.get("cause") is not None:
+            raise CommandError("--cause requires --all")
         # Semantic presence check: an omitted --event-id is None; a
         # SUPPLIED but empty "--event-id \"\"" is "" -- distinct cases
         # (Fix Round 1 I1). Only the former is "requeue requires
@@ -258,6 +292,8 @@ class Command(BaseCommand):
             raise CommandError("--all requires the requeue action")
         if options.get("event_type_prefix") is not None:
             raise CommandError("--event-type-prefix requires the requeue action")
+        if options.get("cause") is not None:
+            raise CommandError("--cause requires the requeue action")
 
         configuration = self._load_configuration()
         transport = self._build_transport(configuration)

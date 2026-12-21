@@ -162,21 +162,42 @@ event Central already holds does not create a duplicate. Fix the cause
 first (connectivity, credential, version mismatch) — requeueing into the
 same fault only dead-letters the event again.
 
-When a cycle dead-letters events the worker writes a warning to its log
-naming how many, and each one is recorded as an incident on the Node.
+### Why an event stopped, and what to do
 
-After a long outage, reset every dead-lettered event with one command, or
-only one family of events by the beginning of its event type:
+When a cycle dead-letters events the worker writes a warning to its log,
+one line per cause, with how many events wait and what to do first; each
+event is also recorded as an incident on the Node. The cause decides the
+response — a requeue is right only when the events are sound and the
+channel was the problem:
+
+| Cause (as the worker names it) | What happened | First response |
+| --- | --- | --- |
+| `outage` | Central could not be reached, or rate limited, until the retry budget ran out | Restore the connection to Central, then `sync_events requeue --all` |
+| `authentication` | Central refused the Node's credential (HTTP 401/403) | Check `LINUXLAB_NODE_ID`, `LINUXLAB_SYNC_SECRET` and the Node's registration on Central; when the remote diagnostics pass, `sync_events requeue --all --cause authentication` |
+| `protocol` | Central refused the request itself as malformed (HTTP 400) | Check the sync protocol: the LinuxLab versions on the Node and on Central. Do not requeue before it is fixed |
+| `invalid_payload` | Central rejected the event's data (`INVALID_PAYLOAD`) | Investigate the data and the contract Central holds for that event type. Do not requeue: the same data is rejected again |
+| `rejected` | Any other permanent rejection (the code is on the Outbox row and in the incident) | Fix the cause first; do not requeue before that |
+
+For the last three, once the cause is fixed, requeue each event by its
+id (`--event-id`). They are never part of a bulk requeue.
+
+### Requeue many at once
 
 ```
 DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py sync_events requeue --all
 DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py sync_events requeue --all --event-type-prefix exam.
+DJANGO_SETTINGS_MODULE=linuxlab.settings.node .venv/bin/python manage.py sync_events requeue --all --cause authentication
 ```
 
-It prints `requeued <n> dead-lettered events`. Each row is reset exactly
-as `--event-id` resets one; rows in any other state are left alone, and
-nothing is sent by the command. `--all` and `--event-id` cannot be
-combined. Exam results are covered in
+`requeue --all` resets the dead letters an outage left (`--cause outage`,
+the default); `--cause authentication` resets the ones a refused
+credential left, after it was fixed. `--event-type-prefix` keeps either to
+one family of events by the beginning of its event type. The command
+prints `requeued <n> dead-lettered events`, and on its error output one
+line for each other cause that still has dead letters, with what to do
+about them. Each row is reset exactly as `--event-id` resets one; rows in
+any other state are left alone, and nothing is sent by the command.
+`--all` and `--event-id` cannot be combined. Exam results are covered in
 [exam-results.md](exam-results.md).
 
 ## HTTP 400 vs 413
