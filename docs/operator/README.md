@@ -48,6 +48,11 @@ and unlocking it in the exam room with the unlock code.
 [exam-results.md](exam-results.md) — how sealed submissions reach Central,
 what Central keeps, and requeueing results after a long outage.
 
+[exam-dossier.md](exam-dossier.md) — the Node's dossier signing key,
+exporting the signed record of a closed session, verifying it and reading
+one candidate from it with no database, and comparing it with what
+Central received.
+
 ## I need to back up or recover a deployment
 
 [backup-restore.md](backup-restore.md) — database dump/restore procedure,

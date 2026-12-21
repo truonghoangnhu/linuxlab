@@ -36,7 +36,7 @@ def _text(amount):
     return format(amount.normalize(), "f")
 
 
-def score_submission(payload, corrections=None):
+def score_submission(payload, corrections=None, *, grade=None):
     """The outcome of grading a sealed submission's `payload`: per
     question of the variant, in its order, whether it was answered, whether
     the answer is correct and the points earned; and the totals.
@@ -45,12 +45,23 @@ def score_submission(payload, corrections=None):
     version of that question to grade by instead of the frozen one --
     the corrected answer key. Questions not named are graded by the
     version frozen in the paper.
+
+    `grade(question_public_id, version, response)` returns a question
+    type's outcome for one response. Left out, the published versions of
+    this instance grade. A reader of a session dossier passes one that
+    grades from the dossier's own question records, so the same scoring
+    runs with no database (requirement R43).
     """
     corrections = corrections or {}
     variant = payload["variant"]
     if variant["scoring_policy"] != _SCORING_POLICY:
         raise ValueError(f"unknown scoring policy {variant['scoring_policy']!r}")
-    registry = build_default_question_registry()
+    if grade is None:
+        registry = build_default_question_registry()
+
+        def grade(question, version, response):
+            return grade_question_response(question, version, response, registry)
+
     answers = payload["answers"]
     items = []
     total = maximum = Decimal(0)
@@ -63,9 +74,7 @@ def score_submission(payload, corrections=None):
             correct = False
             earned = Decimal(0)
             if answered:
-                outcome = grade_question_response(
-                    question, graded_version, answers[question], registry
-                )
+                outcome = grade(question, graded_version, answers[question])
                 correct = bool(outcome["correct"])
                 earned = (points * outcome["score"] / outcome["max_score"]).quantize(
                     _FOUR_DECIMALS, rounding=ROUND_HALF_UP

@@ -141,3 +141,12 @@ unencrypted X25519 private key in PEM PKCS#8 form at the fixed path
 a symlink). It is created on the Node and never copied anywhere; only its
 public half is registered on Central. See
 [exam-packages.md](exam-packages.md) for creating and registering it.
+
+## Node dossier signing key
+
+A Node that conducts exam sessions also signs the dossier of each closed
+session with its own key: an unencrypted Ed25519 private key in PEM
+PKCS#8 form at the fixed path `/etc/linuxlab/keys/dossier-signing.key`
+(mode `0600`, a regular file, not a symlink). It is created on the Node
+and never copied anywhere; only its public half is registered on Central.
+See [exam-dossier.md](exam-dossier.md).

@@ -43,6 +43,13 @@ def _content_hash(payload):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def exam_version_content_hash(payload):
+    """SHA-256 (hexadecimal) of a frozen paper's payload in its canonical
+    serialization: what ExamVersion.content_hash holds, for anyone who
+    checks a copy of the paper (the session dossier)."""
+    return _content_hash(payload)
+
+
 def freeze_exam_version(exam, *, blueprint_public_id, duration_minutes, seed=None):
     """Draw one paper from the blueprint and freeze it as the exam's next
     version. With no `seed` a random one is generated; either way the seed

@@ -26,6 +26,7 @@ REQUIRED_FILES = [
     "phase1-release-checklist.md",
     "exam-packages.md",
     "exam-results.md",
+    "exam-dossier.md",
 ]
 
 # The only release-gate CLI flag that actually exists
@@ -194,6 +195,55 @@ def test_exam_results_doc_covers_the_way_to_central_and_a_long_outage():
     assert "at most 500 per run" in text
     assert "SYNC_DEAD_LETTER_TRANSIENT" in text
     assert "sync-operations.md" in text
+
+
+def test_exam_dossier_doc_covers_key_export_verification_and_reconciliation():
+    """Phase 2 backlog E13 (ADR-017 point 9; ADR-019 point 3; R43)."""
+    text = _read("exam-dossier.md")
+    # The Node's signing key: where it lives, how Central learns it.
+    assert "/etc/linuxlab/keys/dossier-signing.key" in text
+    assert "openssl genpkey -algorithm ed25519" in text
+    assert "manage_node_exam_dossier key" in text
+    assert "manage_sync_node set-dossier-key" in text
+    # Export, verification with no database, one candidate.
+    assert "manage_node_exam_dossier export --session" in text
+    assert "manage_exam_dossier verify" in text
+    assert "--public-key-file" in text
+    assert "manage_exam_dossier show" in text
+    # Every member of the archive is named.
+    for member in (
+        "manifest.json",
+        "signature.json",
+        "exam-version.json",
+        "questions.json",
+        "roster.json",
+        "staff.json",
+        "attempts.json",
+        "submissions.json",
+        "gradings.json",
+        "events.json",
+        "results.csv",
+        "README.txt",
+    ):
+        assert f"`{member}`" in text, f"exam-dossier.md must describe {member}"
+    # What it holds and what the signature does not prove.
+    assert "answer keys" in text
+    assert "root" in text
+    assert "not recorded" in text, "the dossier does not state a protection level yet"
+    # Central: listing, failures, reconciliation, regrade.
+    assert "manage_central_exam_results list --session" in text
+    assert "manage_central_exam_results failed" in text
+    assert "manage_central_exam_results reconcile --dossier" in text
+    for word in ("MISSING", "CONFLICT", "ONLY ON CENTRAL", "REGRADED"):
+        assert word in text
+    assert "exam-results.md" in text
+
+
+def test_other_docs_point_at_the_dossier_and_its_key():
+    assert "exam-dossier.md" in _read("exam-results.md")
+    assert "dossier-signing.key" in _read("configuration.md")
+    assert "dossier-signing.key" in _read("backup-restore.md")
+    assert "exam-dossier.md" in _read("node.md")
 
 
 def test_sync_doc_shows_how_to_requeue_all_dead_letters():

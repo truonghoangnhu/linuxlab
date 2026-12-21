@@ -71,6 +71,26 @@ def unprocessed_inbox_events(
     return [_inbox(row) for row in rows.select_related("source_node").order_by("-received_at", "-id")[:limit]]
 
 
+def failed_inbox_events(event_type, *, limit=200):
+    """Receipt metadata of the accepted events of one type whose
+    processing failed, the longest waiting first, each with the reason
+    the processor gave and when it last tried. The reason is the
+    processor's own text; the payload is not returned."""
+    rows = (
+        InboxMessage.objects.filter(event_type=event_type, processing_state=INBOX_FAILED)
+        .select_related("source_node")
+        .order_by("received_at", "id")[:limit]
+    )
+    return [
+        {
+            **_inbox(row),
+            "last_processing_attempt_at": row.last_processing_attempt_at,
+            "processing_error": row.processing_error,
+        }
+        for row in rows
+    ]
+
+
 def events_for_aggregate(aggregate_public_id):
     """Event ids this instance holds about one aggregate (for example one
     attempt), Outbox and Inbox together, oldest first."""
