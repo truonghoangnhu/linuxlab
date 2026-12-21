@@ -23,6 +23,7 @@ holds no answer key.
 import logging
 import re
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
@@ -32,7 +33,7 @@ from django.utils import timezone
 
 from linuxlab.core.events import publish_event
 from linuxlab.exam.events import SYSTEM_ACTOR, record_event
-from linuxlab.exam.grading import current_grading
+from linuxlab.exam.grading import GRADING_FORMAT_VERSION, current_grading
 from linuxlab.exam.models import ExamEvent, ExamReceivedSubmission, ExamSession, ExamSubmission
 from linuxlab.exam.submissions import SUBMISSION_FORMAT_VERSION, submission_content_hash
 from linuxlab.sync.contracts import SyncEventContract
@@ -71,6 +72,40 @@ _SEALED_FIELDS = frozenset(
     }
 )
 _GRADING_FIELDS = frozenset({"number", "graded_at", "outcome"})
+_VARIANT_FIELDS = frozenset(
+    {
+        "format_version",
+        "algorithm",
+        "seed",
+        "exam_public_id",
+        "exam_version",
+        "scoring_policy",
+        "sections",
+    }
+)
+_SECTION_FIELDS = frozenset({"items"})
+_VARIANT_ITEM_FIELDS = frozenset(
+    {"question_public_id", "question_version", "points", "choice_order"}
+)
+# The one kind of answer a v1 paper holds: the option picked in a
+# single-choice question. Another question type is another contract version.
+_ANSWER_FIELDS = frozenset({"selected_option_id"})
+_SAVES_FIELDS = frozenset({"count", "last_hash"})
+_OUTCOME_FIELDS = frozenset(
+    {"format_version", "scoring_policy", "corrections", "items", "score", "max_score"}
+)
+_GRADED_ITEM_FIELDS = frozenset(
+    {
+        "question_public_id",
+        "question_version",
+        "graded_version",
+        "points",
+        "answered",
+        "correct",
+        "earned",
+    }
+)
+_LABEL_LIMIT = 100
 _SHA256 = re.compile(r"^[0-9a-f]{64}\Z")
 _SEALED_HOW_LIMIT = 20
 # ExamReceivedSubmission.score is a DecimalField(max_digits=10, decimal_places=4).
@@ -144,9 +179,135 @@ def _points(value, label):
     return amount
 
 
+def _exactly(value, fields, label):
+    if not isinstance(value, dict) or set(value) != fields:
+        _refuse(f"{label} fields mismatch")
+    return value
+
+
+def _label(value, label):
+    if not isinstance(value, str) or not (0 < len(value) <= _LABEL_LIMIT):
+        _refuse(f"{label} must be a short text")
+    return value
+
+
+def _count(value, label, *, least):
+    if type(value) is not int or value < least:
+        _refuse(f"{label} must be an integer >= {least}")
+    return value
+
+
+def _validate_variant(variant):
+    """The variant, field by field. Returns its questions in order:
+    question public_id (text) -> (question_version, points, choice ids)."""
+    # linuxlab.exam.attempts imports this module (it queues what it seals).
+    from linuxlab.exam.attempts import VARIANT_FORMAT_VERSION
+
+    _exactly(variant, _VARIANT_FIELDS, "variant")
+    if type(variant["format_version"]) is not int or (
+        variant["format_version"] != VARIANT_FORMAT_VERSION
+    ):
+        _refuse("variant format_version is unknown")
+    for name in ("algorithm", "seed", "scoring_policy"):
+        _label(variant[name], f"variant {name}")
+    _uuid(variant["exam_public_id"], "variant exam_public_id")
+    _count(variant["exam_version"], "variant exam_version", least=1)
+    if not isinstance(variant["sections"], list):
+        _refuse("variant sections must be a list")
+    questions = {}
+    for section in variant["sections"]:
+        _exactly(section, _SECTION_FIELDS, "variant section")
+        if not isinstance(section["items"], list):
+            _refuse("variant section items must be a list")
+        for item in section["items"]:
+            _exactly(item, _VARIANT_ITEM_FIELDS, "variant item")
+            question = item["question_public_id"]
+            _uuid(question, "variant item question_public_id")
+            _count(item["question_version"], "variant item question_version", least=1)
+            points = _points(item["points"], "variant item points")
+            choices = item["choice_order"]
+            if not isinstance(choices, list):
+                _refuse("variant item choice_order must be a list")
+            for choice in choices:
+                _label(choice, "variant item choice id")
+            if len(set(choices)) != len(choices):
+                _refuse("variant item choice_order names a choice twice")
+            if question in questions:
+                _refuse("variant names a question twice")
+            questions[question] = (item["question_version"], points, frozenset(choices))
+    return questions
+
+
+def _validate_answers(answers, questions):
+    if not isinstance(answers, dict):
+        _refuse("sealed answers must be an object")
+    for question, answer in answers.items():
+        if question not in questions:
+            _refuse("sealed answers name a question that is not in the variant")
+        _exactly(answer, _ANSWER_FIELDS, "answer")
+        selected = answer["selected_option_id"]
+        if not isinstance(selected, str) or selected not in questions[question][2]:
+            _refuse("answer must pick one of the choices of its question")
+
+
+def _validate_saves(saves):
+    _exactly(saves, _SAVES_FIELDS, "sealed saves")
+    _count(saves["count"], "sealed saves count", least=0)
+    if not isinstance(saves["last_hash"], str) or not _SHA256.match(saves["last_hash"]):
+        _refuse("sealed saves last_hash must be a SHA-256 in lower-case hexadecimal")
+
+
+def _validate_outcome(outcome, questions, answers):
+    """The grading outcome, field by field, against the variant and the
+    answers it grades: the same questions in the same order, and totals
+    that are the sums of their items."""
+    _exactly(outcome, _OUTCOME_FIELDS, "grading outcome")
+    if type(outcome["format_version"]) is not int or (
+        outcome["format_version"] != GRADING_FORMAT_VERSION
+    ):
+        _refuse("grading outcome format_version is unknown")
+    _label(outcome["scoring_policy"], "grading outcome scoring_policy")
+    corrections = outcome["corrections"]
+    if not isinstance(corrections, dict):
+        _refuse("grading outcome corrections must be an object")
+    for question, version in corrections.items():
+        if question not in questions:
+            _refuse("grading outcome corrects a question that is not in the variant")
+        _count(version, "grading outcome corrected version", least=1)
+    items = outcome["items"]
+    if not isinstance(items, list) or len(items) != len(questions):
+        _refuse("grading outcome items must be one per question of the variant")
+    total = maximum = Decimal(0)
+    for item, (question, (version, points, _choices)) in zip(items, questions.items(), strict=True):
+        _exactly(item, _GRADED_ITEM_FIELDS, "graded item")
+        if item["question_public_id"] != question:
+            _refuse("graded items are not the questions of the variant in its order")
+        if type(item["question_version"]) is not int or item["question_version"] != version:
+            _refuse("graded item question_version is not the one of the variant")
+        _count(item["graded_version"], "graded item graded_version", least=1)
+        if _points(item["points"], "graded item points") != points:
+            _refuse("graded item points are not the ones of the variant")
+        for name in ("answered", "correct"):
+            if type(item[name]) is not bool:
+                _refuse(f"graded item {name} must be true or false")
+        if item["answered"] != (question in answers):
+            _refuse("graded item answered does not match the sealed answers")
+        earned = _points(item["earned"], "graded item earned")
+        if earned > points or (earned and not item["answered"]):
+            _refuse("graded item earned is out of range")
+        total += earned
+        maximum += points
+    score = _points(outcome["score"], "grading score")
+    if score != total or _points(outcome["max_score"], "grading max_score") != maximum:
+        _refuse("grading score and max_score must be the sums of the graded items")
+
+
 def _validate(payload):
-    """Is this the shape of an `exam.submission.sealed` v1 payload? The
-    structure only: whether the content matches its hash is checked when
+    """Is this an `exam.submission.sealed` v1 payload? A fixed allow-list
+    at every depth -- the envelope, the sealed record, its variant, answers
+    and saves, the grading and its outcome: a field that is not named here
+    is refused, wherever it sits. Whether the content matches its hash is
+    another matter, checked when
     Central stores it, so that a payload which does not is kept in the
     Inbox as evidence instead of being turned away at the door."""
     if not isinstance(payload, dict):
@@ -166,9 +327,9 @@ def _validate(payload):
         _refuse("sealed format_version is unknown")
     for name in ("session_public_id", "candidate_public_id", "attempt_public_id"):
         _uuid(sealed[name], f"sealed {name}")
-    for name in ("variant", "answers", "saves"):
-        if not isinstance(sealed[name], dict):
-            _refuse(f"sealed {name} must be an object")
+    questions = _validate_variant(sealed["variant"])
+    _validate_answers(sealed["answers"], questions)
+    _validate_saves(sealed["saves"])
     for name in ("started_at", "deadline", "ended_at", "sealed_at"):
         _moment(sealed[name], f"sealed {name}")
     if not isinstance(sealed["sealed_how"], str) or not (
@@ -182,12 +343,7 @@ def _validate(payload):
     if type(grading["number"]) is not int or grading["number"] < 1:
         _refuse("grading number must be an integer >= 1")
     _moment(grading["graded_at"], "grading graded_at")
-    outcome = grading["outcome"]
-    if not isinstance(outcome, dict) or not {"score", "max_score"} <= set(outcome):
-        _refuse("grading outcome must hold score and max_score")
-    score = _points(outcome["score"], "grading score")
-    if score > _points(outcome["max_score"], "grading max_score"):
-        _refuse("grading score cannot exceed max_score")
+    _validate_outcome(grading["outcome"], questions, sealed["answers"])
 
 
 SUBMISSION_SEALED_V1 = SyncEventContract(
@@ -282,10 +438,34 @@ def queue_unsent_results(session) -> int:
 # --- Central -------------------------------------------------------------------------------
 
 
+# How many Inbox messages one pass of receive_results() takes.
+BATCH_LIMIT = 500
+
+
+@dataclass(frozen=True)
+class ReceiveSummary:
+    """What one receive_results() did. `tried` Inbox messages were looked
+    at: `stored` became a new copy, `already_held` matched a copy Central
+    holds, and the rest -- `not_stored` -- were left FAILED in the Inbox
+    with the reason."""
+
+    tried: int = 0
+    stored: int = 0
+    already_held: int = 0
+
+    @property
+    def not_stored(self):
+        return self.tried - self.stored - self.already_held
+
+
 class _ResultProcessor:
     """sync's SyncEventProcessor for accepted `exam.submission.sealed`
     Inbox messages: one ExamReceivedSubmission per submission public_id.
     Raising leaves the message FAILED in the Inbox, with the reason."""
+
+    def __init__(self):
+        self.stored = 0
+        self.already_held = 0
 
     def process(self, inbox_message):
         payload = inbox_message.payload
@@ -306,6 +486,15 @@ class _ResultProcessor:
                 raise ValueError("another submission is already held for this attempt")
             if held.content_hash != payload["content_hash"] or held.source_node_id != source_node_id:
                 raise ValueError("the submission differs from the copy already held")
+            grading = payload["grading"]
+            if grading["number"] == held.grading_number and (
+                grading["outcome"] != held.grading
+                or datetime.fromisoformat(grading["graded_at"]) != held.graded_at
+            ):
+                raise ValueError("the grading differs from the copy already held")
+            # The same result again -- or a later grading of it: regrades
+            # are not synced, and the copy keeps the grading it came with.
+            self.already_held += 1
             return
 
         outcome = payload["grading"]["outcome"]
@@ -330,6 +519,7 @@ class _ResultProcessor:
         # ExamReceivedSubmission.save() rejects every ordinary write; this
         # is the one controlled insertion (the ImmutableArtifact pattern).
         models.Model.save_base(copy, force_insert=True)
+        self.stored += 1
 
 
 def can_receive_results() -> bool:
@@ -339,11 +529,26 @@ def can_receive_results() -> bool:
     )
 
 
-def receive_results() -> int:
-    """Central: store every received exam result that is not stored yet,
-    and try again the ones that failed. Returns how many were tried. Safe
-    to call any number of times; does nothing on an instance that does
-    not plan exams."""
+def receive_results() -> ReceiveSummary:
+    """Central: store the exam results it has received, and say what
+    became of them. Safe to call any number of times; does nothing on an
+    instance that does not plan exams.
+
+    Two steps. First one batch of at most BATCH_LIMIT messages, the
+    longest waiting first, in which results that failed before are tried
+    again -- a batch, so that failures that will never succeed cost a
+    bounded amount of work each time. Then every result that has not been
+    tried yet, batch after batch until none is left: what newly arrives is
+    never held back by the limit."""
     if not can_receive_results():
-        return 0
-    return process_received_events(EVENT_TYPE, _ResultProcessor(), retry_failed=True)
+        return ReceiveSummary()
+    processor = _ResultProcessor()
+    tried = process_received_events(EVENT_TYPE, processor, limit=BATCH_LIMIT, retry_failed=True)
+    while True:
+        batch = process_received_events(EVENT_TYPE, processor, limit=BATCH_LIMIT)
+        tried += batch
+        if batch < BATCH_LIMIT:
+            break
+    return ReceiveSummary(
+        tried=tried, stored=processor.stored, already_held=processor.already_held
+    )

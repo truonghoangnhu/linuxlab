@@ -16,6 +16,14 @@ the final answers, the sealing times) and the grading in force. It
 carries no candidate name, no exam number, no access code and no answer
 key.
 
+The list of fields is fixed at every depth — the sealed record, its
+variant, each answer, the saves, the grading and each graded question.
+Central refuses an event that holds any other field, wherever it sits, or
+whose grading does not add up to its own items; such an event is rejected
+on arrival and becomes a `dead_letter` on the sending Node
+(`SYNC_DEAD_LETTER_REJECTED`), which points at a version mismatch or a
+fault on that Node. Version 1 carries single-choice answers only.
+
 The event is put in the Node's sync Outbox in the same database
 transaction that seals the attempt: a sealed submission and its queued
 result exist together or not at all. The session's event log gets a
@@ -53,6 +61,8 @@ the reason, when
 
 - its content does not match its content hash;
 - it disagrees with the copy Central already holds for that submission;
+- it is the same submission and the same grading number as the copy
+  Central holds, but with another score or grading outcome;
 - another submission is already held for the same attempt.
 
 These are not retried into success by themselves; they point at a fault
@@ -66,7 +76,24 @@ delivers. To do it at once:
 DJANGO_SETTINGS_MODULE=linuxlab.settings.central .venv/bin/python manage.py manage_central_exam_results receive
 ```
 
-It prints `processed <n> received exam results`.
+It prints, for example,
+
+```
+tried 12 received exam results: 10 stored, 1 already held, 1 not stored
+```
+
+- **tried** — received results the command looked at in this run;
+- **stored** — new copies made;
+- **already held** — the same result sent again; nothing changes. A later
+  grading of a result Central already holds also counts here: regrades
+  are not synced, and the copy keeps the grading it arrived with;
+- **not stored** — left `failed` in the sync Inbox with the reason.
+
+Every result that was never tried is tried, however many there are.
+Results that failed before are tried again at most 500 per run, the
+longest waiting first, so a run always ends; with more than 500 failed
+results, run the command again. A count of `not stored` that does not go
+down between runs is the cases listed above, not a passing fault.
 
 ## After a long outage
 
@@ -76,6 +103,12 @@ The worker retries a result a limited number of times
 through an outage of a few hours with the worker running leaves its
 results in `dead_letter`: intact on the Node, but no longer sent on their
 own.
+
+The Node says so when it happens: the sync worker writes a warning to its
+log (`... event(s) stopped being retried (dead_letter) ...`), and each
+result that stopped is recorded on the Node as an incident with the code
+`SYNC_DEAD_LETTER_TRANSIENT`, which `ops_lookup` shows (see
+[Khi LinuxLab báo lỗi, tra ở đâu?](khi-linuxlab-bao-loi-tra-o-dau.md)).
 
 When connectivity is back, put all of them in the queue again with one
 command — no work per record:

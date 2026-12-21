@@ -123,7 +123,8 @@ _ENTRIES = (
     ErrorCode(
         "SYNC_DEAD_LETTER_TRANSIENT", "sync", WARNING, True, True, True,
         "A sync event used up its retry budget while Central was unreachable.",
-        "Khi Central gọi được lại: sync_events requeue --event-id <mã>, rồi sync_events --once.",
+        "Khi Central gọi được lại: sync_events requeue --event-id <mã> (hoặc requeue --all cho "
+        "mọi sự kiện đã ngừng gửi), rồi sync_events --once.",
     ),
     ErrorCode(
         "SYNC_DEAD_LETTER_AUTH", "sync", ERROR, False, True, True,

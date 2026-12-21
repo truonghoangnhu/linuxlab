@@ -190,6 +190,9 @@ def test_exam_results_doc_covers_the_way_to_central_and_a_long_outage():
     assert "manage_node_exam_results queue --session" in text
     assert "manage_central_exam_results receive" in text
     assert "sync_events requeue --all --event-type-prefix exam." in text
+    assert "tried 12 received exam results: 10 stored, 1 already held, 1 not stored" in text
+    assert "at most 500 per run" in text
+    assert "SYNC_DEAD_LETTER_TRANSIENT" in text
     assert "sync-operations.md" in text
 
 

@@ -60,6 +60,8 @@ from linuxlab.exam.sessions import (
 from linuxlab.exam.submissions import submission_content_hash
 from linuxlab.identity.models import Account, RoleAssignment
 from linuxlab.identity.services import assign_role
+from linuxlab.ops import catalog
+from linuxlab.ops.models import Incident
 from linuxlab.ops.tests._world import HttpBridgeTransport
 from linuxlab.sync import registry
 from linuxlab.sync.authentication import issue_node_registration
@@ -184,6 +186,19 @@ def _hand_in(session, key, number="001", right=8):
         option = correct if index < right else "abcd"[("abcd".index(correct) + 1) % 4]
         save_response(attempt, question, {"selected_option_id": option}, save_id=uuid.uuid4())
     return hand_in_attempt(attempt)
+
+
+def _corrected_version(question, correct):
+    """The teacher publishes a new version of the question whose key names
+    the next option; returns its version number."""
+    version = create_question_version(
+        Question.objects.get(public_id=question),
+        "single_choice",
+        {"prompt": "Câu hỏi đã đính chính?", "options": OPTIONS},
+        {"correct_option_id": "abcd"[("abcd".index(correct) + 1) % 4]},
+        {"max_score": 1},
+    )
+    return publish_question_version(version, build_default_question_registry()).version
 
 
 def _outbox():
@@ -387,16 +402,11 @@ def test_a_result_queued_later_carries_the_grading_in_force(running, settings, t
     settings.LINUXLAB_SYNC_ENABLED = False
     submission = _hand_in(session, key, right=0)
     question, correct = next(iter(key.items()))
-    version = create_question_version(
-        Question.objects.get(public_id=question),
-        "single_choice",
-        {"prompt": "Câu hỏi đã đính chính?", "options": OPTIONS},
-        {"correct_option_id": "abcd"[("abcd".index(correct) + 1) % 4]},
-        {"max_score": 1},
-    )
-    corrected = publish_question_version(version, build_default_question_registry()).version
     regrade_session(
-        session, actor=teacher, reason="Đính chính đáp án", corrections={question: corrected}
+        session,
+        actor=teacher,
+        reason="Đính chính đáp án",
+        corrections={question: _corrected_version(question, correct)},
     )
     settings.LINUXLAB_SYNC_ENABLED = True
 
@@ -545,6 +555,138 @@ def test_the_contract_refuses_anything_else(running, change):
         results.SUBMISSION_SEALED_V1.validate_payload(payload)
 
 
+_ITEM = ["sealed", "variant", "sections", 0, "items", 0]
+_GRADED = ["grading", "outcome", "items", 0]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        # the grading outcome
+        _set(["grading", "outcome", "candidate_name"], "Nguyễn Văn Thử"),
+        _drop(["grading", "outcome", "scoring_policy"]),
+        _set(["grading", "outcome", "format_version"], 2),
+        _set(["grading", "outcome", "scoring_policy"], "x" * 101),
+        _set(["grading", "outcome", "corrections"], []),
+        _set(["grading", "outcome", "corrections", "note"], 2),
+        _set(["grading", "outcome", "corrections", str(uuid.uuid4())], 2),
+        _set(["grading", "outcome", "items"], {}),
+        _set(["grading", "outcome", "items"], []),
+        _set([*_GRADED, "candidate_name"], "Nguyễn Văn Thử"),
+        _drop([*_GRADED, "earned"]),
+        _set([*_GRADED, "question_public_id"], str(uuid.uuid4())),
+        _set([*_GRADED, "question_version"], 99),
+        _set([*_GRADED, "graded_version"], 0),
+        _set([*_GRADED, "graded_version"], "1"),
+        _set([*_GRADED, "points"], "5"),
+        _set([*_GRADED, "answered"], "yes"),
+        _set([*_GRADED, "answered"], False),
+        _set([*_GRADED, "correct"], 1),
+        _set([*_GRADED, "earned"], "2"),
+        _set([*_GRADED, "earned"], "0.5"),
+        _set(["grading", "outcome", "score"], "9"),
+        _set(["grading", "outcome", "max_score"], "20"),
+        # the variant
+        _set(["sealed", "variant", "candidate_name"], "Nguyễn Văn Thử"),
+        _drop(["sealed", "variant", "seed"]),
+        _set(["sealed", "variant", "format_version"], 2),
+        _set(["sealed", "variant", "algorithm"], 7),
+        _set(["sealed", "variant", "seed"], "x" * 101),
+        _set(["sealed", "variant", "exam_public_id"], "x"),
+        _set(["sealed", "variant", "exam_version"], 0),
+        _set(["sealed", "variant", "scoring_policy"], None),
+        _set(["sealed", "variant", "sections"], {}),
+        _set(["sealed", "variant", "sections", 0, "title"], "Phần của Nguyễn Văn Thử"),
+        _set(["sealed", "variant", "sections", 0, "items"], "x"),
+        _set([*_ITEM, "answer_key"], {"correct_option_id": "a"}),
+        _drop([*_ITEM, "choice_order"]),
+        _set([*_ITEM, "question_public_id"], "x"),
+        _set([*_ITEM, "question_version"], True),
+        _set([*_ITEM, "points"], 1.25),
+        _set([*_ITEM, "choice_order"], "abcd"),
+        _set([*_ITEM, "choice_order"], ["a", 2]),
+        _set([*_ITEM, "choice_order"], ["a", "a"]),
+        _set([*_ITEM, "choice_order"], ["x" * 101]),
+        # the answers
+        _set(["sealed", "answers", "candidate_name"], {"selected_option_id": "a"}),
+        _set(["sealed", "answers", str(uuid.uuid4())], {"selected_option_id": "a"}),
+        # the saves
+        _set(["sealed", "saves", "candidate_name"], "Nguyễn Văn Thử"),
+        _drop(["sealed", "saves", "last_hash"]),
+        _set(["sealed", "saves", "count"], -1),
+        _set(["sealed", "saves", "count"], "8"),
+        _set(["sealed", "saves", "last_hash"], "abc"),
+    ],
+)
+def test_the_allow_list_holds_at_every_depth(running, change):
+    session, _, key = running
+    payload = copy.deepcopy(_wire(_hand_in(session, key)))
+    change(payload)
+
+    with pytest.raises(ValueError, match=r"exam\.submission\.sealed"):
+        results.SUBMISSION_SEALED_V1.validate_payload(payload)
+
+
+def _first_answer(payload):
+    question = payload["sealed"]["variant"]["sections"][0]["items"][0]["question_public_id"]
+    return payload["sealed"]["answers"][question]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda answer: answer.update(candidate_name="Nguyễn Văn Thử"),
+        lambda answer: answer.update(selected_option_id="z"),
+        lambda answer: answer.update(selected_option_id=1),
+        lambda answer: answer.clear(),
+    ],
+)
+def test_an_answer_is_one_of_the_choices_of_its_question_and_nothing_else(running, change):
+    session, _, key = running
+    payload = copy.deepcopy(_wire(_hand_in(session, key)))
+    change(_first_answer(payload))
+
+    with pytest.raises(ValueError, match=r"exam\.submission\.sealed"):
+        results.SUBMISSION_SEALED_V1.validate_payload(payload)
+
+
+def test_the_contract_accepts_a_paper_left_partly_unanswered_and_a_regrade(
+    running, settings, teacher
+):
+    session, _, key = running
+    settings.LINUXLAB_SYNC_ENABLED = False
+    attempt = _attempt(session)
+    question, correct = next(iter(key.items()))
+    save_response(attempt, question, {"selected_option_id": correct}, save_id=uuid.uuid4())
+    submission = hand_in_attempt(attempt)
+    regrade_session(
+        session,
+        actor=teacher,
+        reason="Đính chính đáp án",
+        corrections={question: _corrected_version(question, correct)},
+    )
+
+    results.SUBMISSION_SEALED_V1.validate_payload(_wire(submission))
+
+
+def test_central_does_not_store_a_name_slipped_into_the_grading(running, settings):
+    """Regression (review of 0edda85, F01): `grading.outcome.candidate_name`
+    used to be accepted and stored on Central."""
+    session, _, key = running
+    settings.LINUXLAB_SYNC_ENABLED = False
+    submission = _hand_in(session, key)
+    settings.LINUXLAB_SYNC_ENABLED = True
+    payload = copy.deepcopy(_wire(submission))
+    payload["grading"]["outcome"]["candidate_name"] = "Nguyễn Văn Thử"
+
+    event_id = _send_crafted(payload)
+    _flush(_online())
+
+    assert not InboxMessage.objects.filter(event_id=event_id).exists()
+    assert not ExamReceivedSubmission.objects.exists()
+    assert OutboxMessage.objects.get(event_id=event_id).state == OUTBOX_DEAD_LETTER
+
+
 def test_the_contract_refuses_what_is_not_an_object():
     with pytest.raises(ValueError, match=r"exam\.submission\.sealed"):
         results.SUBMISSION_SEALED_V1.validate_payload(["x"])
@@ -604,7 +746,7 @@ def test_receiving_again_changes_nothing(running):
     _flush(_online())
     before = list(ExamReceivedSubmission.objects.values())
 
-    assert results.receive_results() == 0
+    assert results.receive_results().tried == 0
 
     assert list(ExamReceivedSubmission.objects.values()) == before
 
@@ -665,6 +807,68 @@ def test_central_never_replaces_the_copy_it_holds(running):
     assert ExamReceivedSubmission.objects.values().get() == stored
 
 
+def _regraded_in_place(submission):
+    """The same submission and the same grading number, but another
+    outcome: the first question, answered wrongly, now counts as right."""
+    payload = copy.deepcopy(_wire(submission))
+    outcome = payload["grading"]["outcome"]
+    outcome["items"][0].update(correct=True, earned=outcome["items"][0]["points"])
+    outcome["score"] = outcome["items"][0]["points"]
+    return payload
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _regraded_in_place,
+        lambda submission: _set(["grading", "graded_at"], "2026-12-21T08:00:00+07:00")(
+            payload := copy.deepcopy(_wire(submission))
+        )
+        or payload,
+    ],
+)
+def test_the_same_grading_sent_with_another_result_is_a_conflict(running, change):
+    """Regression (review of 0edda85, F02): same submission, same Node,
+    same content hash, same grading number, another score or outcome."""
+    session, _, key = running
+    submission = _hand_in(session, key, right=0)
+    transport = _online()
+    _flush(transport)
+    stored = ExamReceivedSubmission.objects.values().get()
+
+    event_id = _send_crafted(change(submission))
+    _flush(transport, minutes=1)
+
+    message = InboxMessage.objects.get(event_id=event_id)
+    assert message.processing_state == INBOX_FAILED
+    assert "grading differs from the copy" in message.processing_error
+    assert ExamReceivedSubmission.objects.values().get() == stored
+    assert stored["score"] == Decimal(0)
+
+
+def test_a_later_grading_of_a_held_submission_changes_nothing(running, teacher):
+    """Regrades are not synced yet: a later grading number for a copy
+    Central holds is accepted and stored nowhere."""
+    session, _, key = running
+    submission = _hand_in(session, key, right=0)
+    transport = _online()
+    _flush(transport)
+    stored = ExamReceivedSubmission.objects.values().get()
+    question, correct = next(iter(key.items()))
+    regrade_session(
+        session,
+        actor=teacher,
+        reason="Đính chính đáp án",
+        corrections={question: _corrected_version(question, correct)},
+    )
+
+    event_id = _send_crafted(_wire(submission))
+    _flush(transport, minutes=1)
+
+    assert InboxMessage.objects.get(event_id=event_id).processing_state == INBOX_PROCESSED
+    assert ExamReceivedSubmission.objects.values().get() == stored
+
+
 def test_an_attempt_has_one_submission_on_central(running):
     session, _, key = running
     submission = _hand_in(session, key)
@@ -717,14 +921,14 @@ def test_an_instance_that_does_not_plan_exams_stores_no_result(running, settings
     _flush(transport)
 
     assert InboxMessage.objects.get().processing_state == INBOX_RECEIVED
-    assert results.receive_results() == 0
+    assert results.receive_results() == results.ReceiveSummary(tried=0, stored=0, already_held=0)
     assert not ExamReceivedSubmission.objects.exists()
 
     settings.LINUXLAB_CAN_PLAN_EXAMS = True
     setattr(settings, flag, False)
-    assert results.receive_results() == 0
+    assert results.receive_results().tried == 0
     setattr(settings, flag, True)
-    assert results.receive_results() == 1
+    assert results.receive_results() == results.ReceiveSummary(tried=1, stored=1, already_held=0)
     assert ExamReceivedSubmission.objects.count() == 1
 
 
@@ -741,7 +945,7 @@ def test_a_result_that_failed_to_store_is_tried_again(running, monkeypatch):
     assert InboxMessage.objects.get().processing_state == INBOX_FAILED
     assert not ExamReceivedSubmission.objects.exists()
 
-    assert results.receive_results() == 1
+    assert results.receive_results().stored == 1
 
     assert InboxMessage.objects.get().processing_state == INBOX_PROCESSED
     assert ExamReceivedSubmission.objects.count() == 1
@@ -757,11 +961,81 @@ def test_the_central_operator_can_ask_for_received_results_to_be_stored(running,
 
     call_command("manage_central_exam_results", "receive", stdout=out)
 
-    assert out.getvalue() == "processed 1 received exam results\n"
+    assert out.getvalue() == (
+        "tried 1 received exam results: 1 stored, 0 already held, 0 not stored\n"
+    )
     assert ExamReceivedSubmission.objects.count() == 1
     settings.LINUXLAB_CAN_PLAN_EXAMS = False
     with pytest.raises(CommandError, match="LINUXLAB_CAN_PLAN_EXAMS"):
         call_command("manage_central_exam_results", "receive")
+
+
+def _received_but_not_stored(session, key, settings, tamper=(), again=()):
+    """Both candidates hand in and the Node delivers while this instance
+    does not plan exams: two results wait in the Inbox. The ones named in
+    `tamper` do not match their hash; the ones named in `again` are sent
+    a second time, as another event."""
+    settings.LINUXLAB_SYNC_ENABLED = False
+    submissions = {number: _hand_in(session, key, number) for number in ("001", "002")}
+    settings.LINUXLAB_SYNC_ENABLED = True
+    for number, submission in submissions.items():
+        _send_crafted(_tampered(submission) if number in tamper else _wire(submission))
+        if number in again:
+            _send_crafted(_wire(submission))
+    settings.LINUXLAB_CAN_PLAN_EXAMS = False
+    _flush(_online())
+    settings.LINUXLAB_CAN_PLAN_EXAMS = True
+
+
+def test_the_receive_command_says_what_became_of_what_it_tried(running, settings):
+    session, _, key = running
+    _received_but_not_stored(session, key, settings, tamper={"002"})
+    out = io.StringIO()
+
+    call_command("manage_central_exam_results", "receive", stdout=out)
+    call_command("manage_central_exam_results", "receive", stdout=out)
+
+    assert out.getvalue() == (
+        "tried 2 received exam results: 1 stored, 0 already held, 1 not stored\n"
+        "tried 1 received exam results: 0 stored, 0 already held, 1 not stored\n"
+    )
+
+
+def test_every_newly_received_result_is_stored_however_many_arrived(
+    running, settings, monkeypatch
+):
+    session, _, key = running
+    monkeypatch.setattr(results, "BATCH_LIMIT", 1)
+    _received_but_not_stored(session, key, settings, again={"002"})
+
+    summary = results.receive_results()
+
+    assert summary == results.ReceiveSummary(tried=3, stored=2, already_held=1)
+    assert summary.not_stored == 0
+    assert ExamReceivedSubmission.objects.count() == 2
+
+
+def test_failed_results_are_retried_a_batch_at_a_time_the_longest_waiting_first(
+    running, settings, monkeypatch
+):
+    session, _, key = running
+    _received_but_not_stored(session, key, settings, tamper={"001", "002"})
+    assert results.receive_results().tried == 2
+    monkeypatch.setattr(results, "BATCH_LIMIT", 1)
+
+    def last_attempts():
+        return dict(InboxMessage.objects.values_list("event_id", "last_processing_attempt_at"))
+
+    before = last_attempts()
+    assert results.receive_results().tried == 1
+    middle = last_attempts()
+    assert results.receive_results().tried == 1
+    after = last_attempts()
+
+    first = {event for event in before if middle[event] != before[event]}
+    second = {event for event in middle if after[event] != middle[event]}
+    assert len(first) == len(second) == 1
+    assert first != second
 
 
 # --- a long outage (R29) -------------------------------------------------------------------
@@ -778,6 +1052,12 @@ def test_after_a_long_outage_every_result_goes_back_with_one_action(running):
     for minutes in range(0, 241, 5):
         _flush(offline, minutes=minutes)
     assert [row.state for row in _outbox()] == [OUTBOX_DEAD_LETTER, OUTBOX_DEAD_LETTER]
+    # The Node's administrator is told, once per result that stopped.
+    warnings = Incident.objects.filter(error_code="SYNC_DEAD_LETTER_TRANSIENT")
+    assert sorted(warnings.values_list("object_type", "object_id")) == sorted(
+        ("exam_submission", str(row.aggregate_public_id)) for row in _outbox()
+    )
+    assert "requeue --all" in catalog.describe("SYNC_DEAD_LETTER_TRANSIENT").first_response_vi
 
     # Back online: one action for all exam results, none per record.
     assert requeue_dead_letters(event_type_prefix="exam.") == 2

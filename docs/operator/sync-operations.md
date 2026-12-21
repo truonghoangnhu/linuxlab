@@ -162,6 +162,9 @@ event Central already holds does not create a duplicate. Fix the cause
 first (connectivity, credential, version mismatch) — requeueing into the
 same fault only dead-letters the event again.
 
+When a cycle dead-letters events the worker writes a warning to its log
+naming how many, and each one is recorded as an incident on the Node.
+
 After a long outage, reset every dead-lettered event with one command, or
 only one family of events by the beginning of its event type:
 

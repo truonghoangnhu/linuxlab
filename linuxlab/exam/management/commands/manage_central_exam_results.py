@@ -7,6 +7,13 @@ ADR-017 point 8).
         each time a Node delivers; the command is for after a fault was
         fixed and no Node is due to deliver.
 
+        It prints how many received results it tried and what became of
+        them: stored as a new copy, already held (the same result sent
+        again), or not stored -- left `failed` in the sync Inbox with the
+        reason. Every result not tried before is tried; results that
+        failed before are tried again at most 500 per run, the longest
+        waiting first.
+
 A result that does not match its content hash, or that disagrees with the
 copy Central already holds, is never stored: it stays in the sync Inbox,
 with the reason, as evidence.
@@ -33,4 +40,8 @@ class Command(BaseCommand):
                 "this instance does not receive exam results (LINUXLAB_CAN_PLAN_EXAMS "
                 "and LINUXLAB_CAN_RECEIVE_SYNC_EVENTS must both be on)"
             )
-        self.stdout.write(f"processed {receive_results()} received exam results")
+        summary = receive_results()
+        self.stdout.write(
+            f"tried {summary.tried} received exam results: {summary.stored} stored, "
+            f"{summary.already_held} already held, {summary.not_stored} not stored"
+        )

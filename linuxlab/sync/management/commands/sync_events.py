@@ -145,6 +145,18 @@ class Command(BaseCommand):
             f"released_auth_failure={summary.released_auth_failure} "
             f"auth_fault={summary.auth_fault} protocol_fault={summary.protocol_fault}"
         )
+        if summary.dead_lettered:
+            # Phase 2 backlog E12 (requirement R29): an event that stopped
+            # being retried needs the operator, so say it where the
+            # operator reads, with the one command that puts them all back.
+            self.stderr.write(
+                self.style.WARNING(
+                    f"sync_events: {summary.dead_lettered} event(s) stopped being retried "
+                    "(dead_letter); they are intact on this Node but will not be sent "
+                    "again on their own -- once Central is reachable, run "
+                    "'sync_events requeue --all'"
+                )
+            )
         if summary.protocol_fault:
             # Corrective B Task 8: a deterministic 400 (PERMANENT_REJECTION)
             # means Central rejected the request itself as malformed --
