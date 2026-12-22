@@ -131,13 +131,87 @@ It checks every file against the manifest, the signature against the
 manifest and the key given, the event log against its hash chain and
 against the end the manifest states, every variant against its seed,
 every sealed submission against its content hash and its sealing event,
-and every grading **by grading the sealed answers again** from the
-question records. It ends with `OK: nothing wrong was found`, or lists
-each `PROBLEM:` and exits non-zero.
+every grading **by grading the sealed answers again** from the question
+records, and the conditions in the manifest against the ones the event log
+recorded when the session began. It ends with `OK: nothing wrong was
+found`, or lists each `PROBLEM:` and exits non-zero. A `NOTE:` is not a
+problem: it says what the dossier cannot show.
 
 Without `--public-key-file` it still checks everything else and prints
 `signature: valid, by a key NOT checked`: compare the `signed by:`
 fingerprint by hand before relying on the result.
+
+### The conditions in the manifest and in the event log
+
+The purpose and the protection level are in two places: in the manifest,
+as the Node stored them when it exported, and in the event the session
+began with — `session.created` for a session planned on that install,
+`package.unlocked` for a session that came in an exam package. The two
+must say the same. A valid signature by the right key does not settle
+that: it says who exported the dossier, not that its contents agree.
+
+| The event log | Result |
+| --- | --- |
+| Records both values, as the manifest states them | Nothing to report |
+| Records another value than the manifest states, or something that is not a purpose or a protection level | `PROBLEM:` naming both sides |
+| Records only one of the two | `PROBLEM:` |
+| Has no such event, or more than one | `PROBLEM:` |
+| Has the event, and it records neither value | `NOTE:` — see below |
+
+On a `PROBLEM:`, keep the dossier as it is and compare it with the
+session's paper record and the Node's own event log before using any
+result.
+
+The `NOTE:` is what a session planned, or unlocked, before the software
+kept these values gives. The upgrade (migration `exam/0013`) set `mock`
+and `supervised` on such a session; its event log was not changed. The
+values in the manifest are then the Node's stored values, normally
+those defaults, and **not proof** of what was decided when the session was
+planned: the dossier cannot show that. Look in the paper record. The
+format has a limit here: it cannot tell such an old event from a newer one
+that should hold the two values and does not, so a `NOTE:` on a session
+planned after the upgrade must be investigated.
+
+The same is said in two more places. On Central,
+`manage_central_exam_results reconcile` prints the same `NOTE:` and still
+compares: it changes neither the comparison nor the exit code. And the
+`README.txt` of a dossier exported from such a session begins its part
+about the conditions with “Lưu ý: Nhật ký gốc không ghi nhận mục đích và
+mức bảo vệ của ca thi. …” and gives the two values as what the Node
+stores, not as how the session was run. A `README.txt` without that notice
+is no proof either: only verifying the dossier finds a contradiction.
+
+### Dossiers exported by an earlier version
+
+The dossier format and the format of the exam package's content are
+numbered independently. The package's content is now format 2
+([exam-packages.md](exam-packages.md)). The dossier format is still
+version 1, also for dossiers exported before the conditions were stored
+with a session.
+
+Such an earlier dossier may state `null` for both the purpose and the
+protection level. This version then reports
+
+```
+PROBLEM: manifest.json: the conditions of the session are not ones a session is run under: ...
+```
+
+and exits non-zero, although the signature is valid and the key is the
+Node's. This result does not by itself mean that the archive was tampered
+with: it means that the dossier does not say under which conditions the
+session ran. Any other `PROBLEM:` in the list is judged on its own.
+
+- Do not read `null` as `mock` and `supervised`. The conditions of a past
+  session are not established by today's defaults.
+- Keep the original signed archive unchanged, for as long as the school's
+  retention procedure says. Never edit it to make it verify.
+- If the original Node and its database with the session still exist, a new
+  dossier can be exported there with the current software, as above. Keep
+  it beside the original, not in its place. It states the values the Node
+  stores now and verifies with the `NOTE:` above; it is not proof that the
+  conditions were recorded when the session was planned.
+- If they no longer exist, the conditions can only come from the school's
+  paper record.
 
 ## Reading one candidate from a dossier
 

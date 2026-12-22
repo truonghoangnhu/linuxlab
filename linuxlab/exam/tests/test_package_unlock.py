@@ -44,6 +44,8 @@ from linuxlab.assessment.services import (
 from linuxlab.exam.access import SignInRefused, issue_access_codes, sign_in_candidate
 from linuxlab.exam.attempts import get_attempt, hand_in_attempt
 from linuxlab.exam.clock import release_paper
+from linuxlab.exam.dossier import export_session_dossier
+from linuxlab.exam.dossier_reader import read_dossier, verify_dossier
 from linuxlab.exam.events import verify_event_chain
 from linuxlab.exam.grading import current_grading
 from linuxlab.exam.models import (
@@ -67,11 +69,18 @@ from linuxlab.exam.responses import save_response
 from linuxlab.exam.services import create_exam, freeze_exam_version
 from linuxlab.exam.sessions import (
     assign_session_staff,
+    close_session,
     create_exam_session,
     import_roster,
     open_session,
 )
 from linuxlab.exam.staff import issue_staff_code, session_staff, sign_in_staff
+from linuxlab.exam.tests._dossier_world import (
+    UNRECORDED_NOTICE,
+    origin_recorded_as,
+    readme_conditions,
+    without_conditions,
+)
 from linuxlab.identity.models import Account, LearningContext, RoleAssignment
 from linuxlab.identity.services import assign_role, get_account, role_holders
 from linuxlab.publication.exam_crypto import public_key_fingerprint
@@ -773,6 +782,56 @@ def test_the_codes_printed_on_central_work_on_the_node(stored, central):
     assert grading.score == Decimal("7.5")
     assert grading.max_score == Decimal(10)
     assert verify_event_chain(session) == []
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["recorded", "never-recorded"])
+def test_the_dossier_of_an_unlocked_session_verifies_after_refused_unlocks(
+    stored, central, tmp_path, monkeypatch, django_db_blocker, recorded
+):
+    # On the Node the conditions are recorded by package.unlocked, after
+    # the import and every refusal: the README and the reader have to
+    # look for them there.
+    if not recorded:
+        origin_recorded_as(monkeypatch, without_conditions)
+    signing_key = Ed25519PrivateKey.generate()
+    key_path = tmp_path / "dossier-signing.key"
+    key_path.write_bytes(
+        signing_key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
+    )
+    monkeypatch.setattr("linuxlab.sync.dossier_keys._PRIVATE_KEY_PATH", key_path)
+    for _ in range(2):
+        with pytest.raises(UnlockRefused):
+            unlock_exam_package(stored, _wrong(central.unlock_code), now=IN_TIME)
+    session = unlock_exam_package(stored, central.unlock_code, now=IN_TIME)
+    invigilator = sign_in_staff(session, central.invigilator_public_id, central.staff_code)
+    open_session(session, actor=invigilator)
+    candidate = sign_in_candidate(session, "HS-017", central.codes["HS-017"])
+    release_paper(session, actor=invigilator)
+    hand_in_attempt(get_attempt(candidate))
+    close_session(session, actor=invigilator)
+    archive = export_session_dossier(session, actor=invigilator, node_id=NODE_ID).archive
+
+    with django_db_blocker.block():
+        dossier = read_dossier(archive)
+        verification = verify_dossier(
+            dossier,
+            trusted_public_key=signing_key.public_key().public_bytes(
+                Encoding.Raw, PublicFormat.Raw
+            ),
+        )
+
+    assert [event["action"] for event in dossier.data("events.json")[:4]] == [
+        "package.imported",
+        "package.unlock_refused",
+        "package.unlock_refused",
+        "package.unlocked",
+    ]
+    assert verification.problems == ()
+    assert verification.trusted is True
+    assert len(verification.notes) == (0 if recorded else 1)
+    conditions = readme_conditions(archive)
+    assert conditions.startswith("Mục đích:" if recorded else UNRECORDED_NOTICE + " Mục đích:")
+    assert ("Lưu ý" in conditions) is not recorded
 
 
 # --- the page where the code is typed ---------------------------------------------------------

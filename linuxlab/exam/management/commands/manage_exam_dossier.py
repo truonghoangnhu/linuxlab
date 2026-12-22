@@ -5,7 +5,8 @@ database: the dossier file is all they need.
     manage.py manage_exam_dossier verify <FILE> [--public-key-file <PEM>]
         Check the dossier: every file against the manifest, the Node's
         signature, the event log, every variant, every sealed submission,
-        and every grading by grading the sealed answers again. With
+        every grading by grading the sealed answers again, and the stated
+        conditions against the ones the log recorded. With
         `--public-key-file` -- the PUBLIC half of the Node's dossier
         signing key -- it also checks that this Node signed it. Without,
         it prints the fingerprint of the key that signed, to be compared
@@ -110,6 +111,8 @@ class Command(BaseCommand):
                     "for the Node before relying on this dossier."
                 )
             )
+        for note in verification.notes:
+            self.stdout.write(f"NOTE: {note}")
         for problem in verification.problems:
             self.stdout.write(f"PROBLEM: {problem}")
         if verification.problems:

@@ -34,6 +34,8 @@ with the reason, as evidence.
         Central holds that the dossier does not, and which were regraded
         on the Node since. The dossier must verify and be signed by a key
         registered for its Node (`manage_sync_node set-dossier-key`).
+        A `NOTE:` says what the dossier cannot show; it changes nothing
+        in the comparison.
         Fails with a non-zero exit unless the two agree.
 
 The three read only: no copy, no Inbox row and nothing of the dossier is
@@ -131,6 +133,8 @@ class Command(BaseCommand):
             write("NOT signed by a key registered for this Node")
         else:
             write(f"signed by a key registered for this Node ({report.key_state})")
+        for note in report.verification.notes:
+            write(f"NOTE: {note}")
         for problem in report.verification.problems:
             write(f"PROBLEM: {problem}")
         if not report.compared:

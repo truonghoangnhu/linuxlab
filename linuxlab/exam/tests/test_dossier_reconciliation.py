@@ -39,11 +39,15 @@ from linuxlab.exam.tests._dossier_world import (
     as_json,
     members,
     new_signing_key,
+    origin_recorded_as,
+    origin_says,
     pack,
     played_session,
     private_pem,
     public_pem,
     to_json,
+    with_log,
+    without_conditions,
 )
 from linuxlab.ops.tests._world import HttpBridgeTransport
 from linuxlab.sync.authentication import issue_node_registration
@@ -240,6 +244,30 @@ def test_a_dossier_that_does_not_verify_is_not_compared(registered, transport):
 
 
 # --- missing, conflicting, extra -------------------------------------------------------------
+
+
+def test_a_dossier_whose_log_contradicts_its_conditions_is_not_compared(
+    registered, transport, node_key
+):
+    # Signed with the key Central holds for the Node, and every result
+    # arrived: only the conditions disagree (E13 F01).
+    world = played_session()
+    _flush(transport)
+    archive = export_session_dossier(
+        world.session, actor=world.invigilator, node_id=NODE_ID
+    ).archive
+    contradicting = with_log(
+        archive, origin_says(purpose="graded", protection_level="supervised"), node_key
+    )
+
+    report = reconcile_dossier(read_dossier(contradicting))
+
+    assert report.key_state == "active"
+    assert report.verification.signature_valid is True
+    assert report.verification.trusted is True
+    assert len(report.verification.problems) == 1
+    assert report.compared is False
+    assert report.agrees is False
 
 
 def test_a_result_that_never_arrived_is_missing(registered, transport, settings):
@@ -531,6 +559,50 @@ def test_the_reconcile_action_reports_agreement(registered, transport, dossier_f
     assert "received by Central: 2" in out
     assert "matched: 2, missing: 0, conflicting: 0, only on Central: 0" in out
     assert "OK: the dossier and Central agree" in out
+    assert "NOTE:" not in out
+
+
+def test_the_reconcile_action_notes_conditions_the_log_never_recorded_and_still_compares(
+    registered, transport, dossier_file, monkeypatch
+):
+    origin_recorded_as(monkeypatch, without_conditions)
+    world = played_session()
+    _flush(transport)
+
+    out = _run("reconcile", "--dossier", str(dossier_file(world)))
+
+    assert out.count("NOTE:") == 1
+    assert "NOTE: events.json: event 1 (session.created) records neither" in out
+    assert "PROBLEM:" not in out
+    assert "matched: 2, missing: 0, conflicting: 0, only on Central: 0" in out
+    assert "OK: the dossier and Central agree" in out
+
+
+def test_the_reconcile_action_refuses_contradicting_conditions_before_comparing(
+    registered, transport, dossier_file, monkeypatch
+):
+    origin_recorded_as(
+        monkeypatch,
+        lambda details: {**details, "purpose": "graded", "protection_level": "kiosk"},
+    )
+    world = played_session()
+    _flush(transport)
+    out = io.StringIO()
+
+    with pytest.raises(CommandError, match="do not agree"):
+        call_command(
+            "manage_central_exam_results",
+            "reconcile",
+            "--dossier",
+            str(dossier_file(world)),
+            stdout=out,
+        )
+
+    assert "signed by a key registered for this Node (active)" in out.getvalue()
+    assert out.getvalue().count("PROBLEM:") == 1
+    assert "NOTE:" not in out.getvalue()
+    assert "nothing was compared" in out.getvalue()
+    assert "matched:" not in out.getvalue()
 
 
 def test_the_reconcile_action_fails_and_names_what_is_missing(
