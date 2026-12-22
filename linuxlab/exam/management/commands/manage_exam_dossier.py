@@ -94,6 +94,11 @@ class Command(BaseCommand):
                 f"candidates: {counts['candidates']}, submissions: {counts['submissions']}, "
                 f"gradings: {counts['gradings']}, events: {counts['events']}"
             )
+            conditions = manifest["conditions"]
+            self.stdout.write(
+                f"conditions: purpose {conditions['purpose']}, "
+                f"protection level {conditions['protection_level']}"
+            )
         except (LookupError, TypeError):
             self.stdout.write("the manifest does not describe its session as the format says")
         self.stdout.write(f"signed by: {verification.key_fingerprint}")

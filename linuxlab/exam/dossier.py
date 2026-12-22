@@ -39,6 +39,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from linuxlab.assessment.archive import archive_question_version
+from linuxlab.exam.conditions import ProtectionLevel, Purpose, conditions_problem
 from linuxlab.exam.dossier_reader import (
     DATA_FILES,
     DOSSIER_FORMAT_VERSION,
@@ -214,6 +215,39 @@ class _View:
         return gradings[-1] if gradings else None
 
 
+# ADR-020 point 4, in plain words, for someone reading a result. The
+# README claims no more protection than the level that was recorded.
+_PURPOSE_TEXT = {
+    Purpose.MOCK.value: "thi thử, không lấy điểm (mock)",
+    Purpose.GRADED.value: "lấy điểm (graded)",
+}
+_PROTECTION_TEXT = {
+    ProtectionLevel.SUPERVISED.value: "có giám thị (supervised)",
+    ProtectionLevel.KIOSK.value: "chế độ thi ở máy trạm (kiosk)",
+}
+_SUPERVISED_MEANS = """\
+Máy trạm đã đăng ký trước, giám thị có mặt trong phòng, tín hiệu rời cửa sổ
+được báo về màn hình giám thị. Không có chế độ thi ở máy trạm (kiosk): phần
+mềm không ngăn thí sinh mở ứng dụng khác, dùng thiết bị ngoài hay màn hình
+thứ hai. Phần mềm từ chối ca lấy điểm ở mức này."""
+_CONDITIONS_REFUSED = """\
+CẢNH BÁO: phần mềm không tổ chức ca nào với mục đích và mức bảo vệ này. Hai
+giá trị trên là điều Node đang lưu; lệnh kiểm tra hồ sơ sẽ báo đây là lỗi."""
+
+
+def _conditions_text(session):
+    purpose, level = session.purpose, session.protection_level
+    lines = [
+        f"Mục đích:      {_PURPOSE_TEXT.get(purpose, purpose)}",
+        f"Mức bảo vệ:    {_PROTECTION_TEXT.get(level, level)}",
+    ]
+    if level == ProtectionLevel.SUPERVISED:
+        lines.append(_SUPERVISED_MEANS)
+    if conditions_problem(purpose, level) is not None:
+        lines.append(_CONDITIONS_REFUSED)
+    return "\n".join(lines)
+
+
 def _readme(session, node_id, exported_at, exporter, role, fingerprint):
     return f"""HỒ SƠ CA KIỂM TRA TRÊN MÁY TÍNH (LinuxLab) -- định dạng {DOSSIER_FORMAT_VERSION}
 
@@ -245,8 +279,7 @@ Lệnh kiểm tra đối chiếu từng tệp với manifest, chữ ký với ma
 CHẤM LẠI từng bài từ câu trả lời đã niêm phong.
 
 ĐIỀU KIỆN TỔ CHỨC
-Mức bảo vệ và mục đích của ca chưa được ghi trên ca thi ở phiên bản này.
-Hồ sơ không khẳng định điều gì về hai điều đó.
+{_conditions_text(session)}
 
 GIỚI HẠN CẦN BIẾT
 - Hồ sơ chứa đề, đáp án và họ tên thí sinh. Lưu như tài liệu mật và mã
@@ -373,10 +406,12 @@ def export_session_dossier(session, *, actor, node_id):
                 "version": exam_version.version,
                 "content_hash": exam_version.content_hash,
             },
-            # ADR-020 point 4: the protection level and the purpose are
-            # not stored with the session yet. The dossier says so
-            # instead of stating a level nobody recorded.
-            "conditions": {"protection_level": None, "purpose": None},
+            # ADR-020 point 4: under which conditions the test ran, as
+            # stored with the session since it was planned.
+            "conditions": {
+                "protection_level": locked.protection_level,
+                "purpose": locked.purpose,
+            },
             "counts": counts(view),
             "last_event": {
                 "sequence": events[-1]["sequence"],

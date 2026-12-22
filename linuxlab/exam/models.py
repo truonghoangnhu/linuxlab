@@ -109,6 +109,12 @@ class ExamSession(StableIdentityModel):
     the moment the paper was released, by command or at
     `paper_release_scheduled_at`; no candidate receives a question before
     it (requirement R13), and every deadline counts from it.
+
+    `purpose` and `protection_level` are the conditions the session is
+    sat under (ADR-020 points 4 and 5): set when it is planned, never
+    changed afterwards, and stated in its dossier. Which pairs a session
+    may be planned and opened under is decided in
+    linuxlab.exam.conditions.
     """
 
     class State(models.TextChoices):
@@ -116,12 +122,24 @@ class ExamSession(StableIdentityModel):
         OPEN = "open", "Open"
         CLOSED = "closed", "Closed"
 
+    class Purpose(models.TextChoices):
+        MOCK = "mock", "Mock"
+        GRADED = "graded", "Graded"
+
+    class ProtectionLevel(models.TextChoices):
+        SUPERVISED = "supervised", "Supervised"
+        KIOSK = "kiosk", "Kiosk"
+
     exam_version = models.ForeignKey(ExamVersion, on_delete=models.PROTECT, related_name="sessions")
     name = models.CharField(max_length=255)
     context = models.OneToOneField(
         "identity.LearningContext", on_delete=models.PROTECT, related_name="+"
     )
     state = models.CharField(max_length=20, choices=State.choices, default=State.PLANNED)
+    purpose = models.CharField(max_length=20, choices=Purpose.choices, default=Purpose.MOCK)
+    protection_level = models.CharField(
+        max_length=20, choices=ProtectionLevel.choices, default=ProtectionLevel.SUPERVISED
+    )
     codes_issued_at = models.DateTimeField(null=True, blank=True)
     opened_at = models.DateTimeField(null=True, blank=True)
     paper_release_scheduled_at = models.DateTimeField(null=True, blank=True)

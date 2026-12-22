@@ -229,7 +229,10 @@ def test_exam_dossier_doc_covers_key_export_verification_and_reconciliation():
     # What it holds and what the signature does not prove.
     assert "answer keys" in text
     assert "root" in text
-    assert "not recorded" in text, "the dossier does not state a protection level yet"
+    # ADR-020 points 4 and 5: the dossier states the conditions.
+    assert "not recorded" not in text
+    for word in ("`mock`", "`supervised`", "`graded`", "`kiosk`", '`"conditions"`'):
+        assert word in text, f"exam-dossier.md must explain {word}"
     # Central: listing, failures, reconciliation, regrade.
     assert "manage_central_exam_results list --session" in text
     assert "manage_central_exam_results failed" in text
@@ -237,6 +240,17 @@ def test_exam_dossier_doc_covers_key_export_verification_and_reconciliation():
     for word in ("MISSING", "CONFLICT", "ONLY ON CENTRAL", "REGRADED"):
         assert word in text
     assert "exam-results.md" in text
+
+
+def test_exam_packages_doc_states_the_conditions_a_session_is_planned_under():
+    """ADR-020 points 4 and 5: purpose and protection level."""
+    text = _read("exam-packages.md")
+    for word in ("`mock`", "`supervised`", "`graded`", "`kiosk`"):
+        assert word in text, f"exam-packages.md must explain {word}"
+    assert "ADR-020" in text
+    # A package of the earlier payload format is refused: build it again.
+    assert "format 2" in text
+    assert "build it again" in text
 
 
 def test_other_docs_point_at_the_dossier_and_its_key():

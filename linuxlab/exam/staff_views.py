@@ -27,6 +27,11 @@ from linuxlab.exam.access import REFUSED_LOCKED, REFUSED_NOT_OPEN, SignInRefused
 from linuxlab.exam.attempts import get_attempt
 from linuxlab.exam.board import candidate_history, session_board
 from linuxlab.exam.clock import release_paper
+from linuxlab.exam.conditions import (
+    PROTECTION_LABELS,
+    PURPOSE_LABELS,
+    SessionConditionsError,
+)
 from linuxlab.exam.invigilation import (
     MAX_EXTRA_MINUTES,
     allow_move,
@@ -99,6 +104,11 @@ _NEEDS_REASON = "Lệnh này cần có lý do."
 _BAD_MINUTES = f"Bù giờ cần số phút là số nguyên từ 1 đến {MAX_EXTRA_MINUTES}."
 _NOT_NOW = "Không thực hiện được lệnh này với trạng thái hiện tại của ca hoặc của thí sinh."
 _CANNOT_CLOSE = "Chưa đóng được ca: còn thí sinh đang làm bài hoặc đang tạm dừng."
+# ADR-020 point 5.
+_CONDITIONS_REFUSED = (
+    "Ca này chưa mở được: cho tới khi có chế độ thi ở máy trạm (kiosk), phần mềm chỉ mở "
+    "ca thi thử ở mức có giám thị và không mở ca lấy điểm."
+)
 
 
 def _conducting():
@@ -280,6 +290,11 @@ class InvigilatorScreenView(View):
             "command_url": _url("exam-invigilate-command", session),
             "sign_out_url": _url("exam-staff-sign-out", session),
             "workstation_url": _url("exam-workstation", session),
+            # ADR-020 point 4: the conditions, in front of the staff.
+            "purpose_label": PURPOSE_LABELS.get(session.purpose, session.purpose),
+            "protection_label": PROTECTION_LABELS.get(
+                session.protection_level, session.protection_level
+            ),
             # The services decide on every command; this only spares a
             # reader of the screen buttons that would be refused.
             "can_command": session_allows(staff, "exam.session.open", session),
@@ -384,6 +399,8 @@ class InvigilatorCommandView(View):
                     pause_attempt(attempt, actor=staff, reason=reason)
                 else:
                     resume_attempt(attempt, actor=staff)
+        except SessionConditionsError:
+            return _CONDITIONS_REFUSED
         except ValueError:
             # A state that does not allow the command (SessionStateError,
             # AttemptStateError) or a value the service refused.

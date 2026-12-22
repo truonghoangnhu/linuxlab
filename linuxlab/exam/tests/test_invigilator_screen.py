@@ -688,6 +688,33 @@ def test_the_screen_shows_the_board_and_says_what_a_signal_is(desk, planned, inv
     assert screen["Cache-Control"] == board["Cache-Control"] == "no-store"
 
 
+def test_the_screen_says_under_which_conditions_the_session_is_sat(desk, planned):
+    # ADR-020 point 4: the level and the purpose are in front of the
+    # people running the session, in plain words.
+    session, _ = planned
+
+    page = desk.get(_url("exam-invigilate", session)).content.decode()
+
+    assert "Thi thử, không lấy điểm" in page
+    assert "Có giám thị, không có chế độ thi ở máy trạm (kiosk)" in page
+
+
+def test_a_session_under_refused_conditions_is_not_opened_from_the_screen(desk, planned):
+    # ADR-020 point 5, at the place where a person would try it.
+    session, _ = planned
+    ExamSession.objects.filter(pk=session.pk).update(purpose="graded")
+
+    response = _command(desk, session, "open")
+
+    assert response.status_code == 303
+    assert _fresh(session).state == ExamSession.State.PLANNED
+    page = desk.get(_url("exam-invigilate", session)).content.decode()
+    assert "Ca này chưa mở được" in page
+    assert "không mở ca lấy điểm" in page
+    assert "Lấy điểm" in page
+    assert not ExamEvent.objects.filter(session=session, action="session.opened").exists()
+
+
 def test_the_invigilator_runs_a_session_from_the_screen(desk, planned, invigilator):
     session, codes = planned
 

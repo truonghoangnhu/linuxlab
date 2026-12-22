@@ -7,12 +7,14 @@ Central for a session -- every field by allow-list -- and hands it over
 as a JSON-ready object. Encrypting, signing and every key belong to the
 package builder; nothing of that is imported or done here.
 
-The payload, format 1:
+The payload, format 2 (format 1 did not carry the purpose and the
+protection level of the session, and is no longer written or installed):
 
-    format_version   1
+    format_version   2
     target_node_id   the Node the export was made for
     session          public_id, name, context_public_id,
-                     planned_opening_at, unlock_not_before
+                     planned_opening_at, unlock_not_before,
+                     purpose, protection_level (ADR-020 point 4)
     exam_version     the frozen paper: content_hash and payload, exactly
     questions        every question version the paper names: content,
                      ANSWER KEY, scoring, classification
@@ -36,6 +38,7 @@ from django.conf import settings
 from django.db import transaction
 
 from linuxlab.assessment.services import get_question_version
+from linuxlab.exam.conditions import check_conditions
 from linuxlab.exam.events import record_event
 from linuxlab.exam.models import ExamCandidate, ExamSession, ExamStaffAccess
 from linuxlab.exam.sessions import SessionStateError, acting_role
@@ -43,7 +46,7 @@ from linuxlab.exam.staff import display_name
 from linuxlab.identity.models import RoleAssignment
 from linuxlab.identity.services import role_holders
 
-PAYLOAD_FORMAT_VERSION = 1
+PAYLOAD_FORMAT_VERSION = 2
 
 _INVIGILATOR = RoleAssignment.Role.EXAM_INVIGILATOR.value
 
@@ -150,6 +153,10 @@ def export_session_for_node(session, *, actor, target_node_id, planned_opening_a
     invigilator holds a staff code -- otherwise nobody could open the
     session on the Node. Every export writes an ExamEvent; the same
     session may be exported again, for the same Node or another.
+
+    SessionConditionsError when the session's purpose and protection
+    level are not a pair the Node would open it under (ADR-020 point 5):
+    such a session does not leave Central.
     """
     role = acting_role(actor, "exam.session.plan", session)
     target_node_id = _node_id(target_node_id)
@@ -175,6 +182,7 @@ def export_session_for_node(session, *, actor, target_node_id, planned_opening_a
             raise SessionStateError(f"the session is {locked_session.state}, not planned")
         if locked_session.codes_issued_at is None:
             raise SessionStateError("access codes have not been issued for this session")
+        check_conditions(locked_session.purpose, locked_session.protection_level)
         staff = _staff(locked_session)
         if not any(
             member["access_code_hash"] and _INVIGILATOR in member["roles"] for member in staff
@@ -193,6 +201,8 @@ def export_session_for_node(session, *, actor, target_node_id, planned_opening_a
                 "context_public_id": str(locked_session.context.public_id),
                 "planned_opening_at": _utc_text(planned_opening_at),
                 "unlock_not_before": _utc_text(unlock_not_before),
+                "purpose": locked_session.purpose,
+                "protection_level": locked_session.protection_level,
             },
             "exam_version": {
                 "content_hash": exam_version.content_hash,

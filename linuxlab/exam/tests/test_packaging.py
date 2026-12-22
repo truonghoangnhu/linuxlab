@@ -28,8 +28,9 @@ from linuxlab.assessment.services import (
 )
 from linuxlab.exam import packaging
 from linuxlab.exam.access import issue_access_codes
+from linuxlab.exam.conditions import SessionConditionsError
 from linuxlab.exam.events import verify_event_chain
-from linuxlab.exam.models import ExamCandidate, ExamEvent, ExamStaffAccess
+from linuxlab.exam.models import ExamCandidate, ExamEvent, ExamSession, ExamStaffAccess
 from linuxlab.exam.packaging import (
     PAYLOAD_FORMAT_VERSION,
     ExamPackageContent,
@@ -185,7 +186,9 @@ def test_the_export_names_the_session_the_node_and_the_time_lock(planned, teache
         "candidates",
         "staff",
     }
-    assert content.payload["format_version"] == PAYLOAD_FORMAT_VERSION == 1
+    # Format 2: the session carries its purpose and its protection level
+    # (ADR-020 points 4 and 5).
+    assert content.payload["format_version"] == PAYLOAD_FORMAT_VERSION == 2
     assert content.payload["target_node_id"] == str(NODE_ID)
     assert content.payload["session"] == {
         "public_id": str(session.public_id),
@@ -193,7 +196,27 @@ def test_the_export_names_the_session_the_node_and_the_time_lock(planned, teache
         "context_public_id": str(session.context.public_id),
         "planned_opening_at": "2027-03-12T01:00:00+00:00",
         "unlock_not_before": "2027-03-12T00:30:00+00:00",
+        "purpose": "mock",
+        "protection_level": "supervised",
     }
+
+
+@pytest.mark.parametrize(
+    ("purpose", "level"),
+    [("graded", "supervised"), ("graded", "kiosk"), ("mock", "kiosk"), ("mock", "")],
+)
+def test_a_session_whose_conditions_are_refused_does_not_leave_central(
+    planned, teacher, purpose, level
+):
+    # ADR-020 point 5: a session that the Node would refuse to open is
+    # not handed to the package builder at all.
+    session, _ = planned
+    ExamSession.objects.filter(pk=session.pk).update(purpose=purpose, protection_level=level)
+
+    with pytest.raises(SessionConditionsError):
+        _export(session, teacher)
+
+    assert _exported_events(session) == []
 
 
 def test_the_margin_of_the_time_lock_is_a_setting(planned, teacher, settings):
