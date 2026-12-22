@@ -270,7 +270,9 @@ def _same_client(candidate, client_id):
         return False
 
 
-def signed_in_candidate(session, candidate_public_id, client_id, *, workstation=""):
+def signed_in_candidate(
+    session, candidate_public_id, client_id, *, workstation="", asked_for="page"
+):
     """The candidate a server-side session says is signed in, if that is
     still true: the candidate is on this session's roster, the session is
     open, and `client_id` is the client the candidate is signed in on.
@@ -278,8 +280,9 @@ def signed_in_candidate(session, candidate_public_id, client_id, *, workstation=
     None when nobody is signed in -- a sign-in dies with its session. A
     request from a client that is not the candidate's any more is refused
     and recorded (ADR-018 point 3), with the label of the workstation it
-    came from: ClientRevoked. The caller then forgets its sign-in, so the
-    refusal is recorded once per client that was left.
+    came from and what it asked for -- a "page", or to do something to the
+    attempt: ClientRevoked. Every call records; not asking again for a
+    page that only repeats itself is up to the caller.
     """
     if candidate_public_id is None or not _is_open(session):
         return None
@@ -293,6 +296,7 @@ def signed_in_candidate(session, candidate_public_id, client_id, *, workstation=
             action="client.revoked_request_refused",
             target=("candidate", candidate.public_id),
             workstation=workstation,
+            details={"request": asked_for},
         )
         raise ClientRevoked
     return candidate
