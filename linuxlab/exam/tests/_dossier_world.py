@@ -29,7 +29,7 @@ from linuxlab.assessment.services import (
 from linuxlab.exam.access import issue_access_codes, sign_in_candidate
 from linuxlab.exam.attempts import get_attempt, hand_in_attempt
 from linuxlab.exam.clock import release_paper
-from linuxlab.exam.events import GENESIS_HASH, _hash_fields
+from linuxlab.exam.events import GENESIS_HASH, _hash_fields, record_event
 from linuxlab.exam.responses import save_response
 from linuxlab.exam.services import create_exam, freeze_exam_version
 from linuxlab.exam.sessions import (
@@ -275,3 +275,40 @@ def origin_says(**conditions):
         return events
 
     return change
+
+
+def origin_recorded_as(monkeypatch, change):
+    """From here on the event a session begins with is written with the
+    details `change(details)` returns, by the ordinary writer: a real
+    log, hash-chained as ever, saying what a test needs it to say."""
+
+    def write(session, *, action, details=None, **fields):
+        if action in ORIGIN_ACTIONS:
+            details = change(dict(details))
+        return record_event(session, action=action, details=details, **fields)
+
+    monkeypatch.setattr("linuxlab.exam.sessions.record_event", write)
+    monkeypatch.setattr("linuxlab.exam.packages.record_event", write)
+
+
+def without_conditions(details):
+    """The details as they were before conditions were recorded."""
+    return {
+        name: value
+        for name, value in details.items()
+        if name not in ("purpose", "protection_level")
+    }
+
+
+# What README.txt says when the log records neither condition.
+UNRECORDED_NOTICE = (
+    "Lưu ý: Nhật ký gốc không ghi nhận mục đích và mức bảo vệ của ca thi. "
+    "Các giá trị dưới đây là dữ liệu Node lưu tại thời điểm xuất hồ sơ. "
+    "Hồ sơ không chứng minh được điều kiện đã được xác lập khi lập ca."
+)
+
+
+def readme_conditions(archive):
+    """The part of README.txt about the conditions, on one line."""
+    readme = members(archive)["README.txt"].decode("utf-8")
+    return " ".join(readme.split("ĐIỀU KIỆN TỔ CHỨC")[1].split("GIỚI HẠN CẦN BIẾT")[0].split())

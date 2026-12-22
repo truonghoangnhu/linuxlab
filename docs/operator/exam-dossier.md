@@ -172,6 +172,15 @@ format has a limit here: it cannot tell such an old event from a newer one
 that should hold the two values and does not, so a `NOTE:` on a session
 planned after the upgrade must be investigated.
 
+The same is said in two more places. On Central,
+`manage_central_exam_results reconcile` prints the same `NOTE:` and still
+compares: it changes neither the comparison nor the exit code. And the
+`README.txt` of a dossier exported from such a session begins its part
+about the conditions with “Lưu ý: Nhật ký gốc không ghi nhận mục đích và
+mức bảo vệ của ca thi. …” and gives the two values as what the Node
+stores, not as how the session was run. A `README.txt` without that notice
+is no proof either: only verifying the dossier finds a contradiction.
+
 ### Dossiers exported by an earlier version
 
 The dossier format and the format of the exam package's content are

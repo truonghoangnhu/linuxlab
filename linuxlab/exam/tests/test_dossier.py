@@ -33,25 +33,29 @@ from linuxlab.exam.dossier_reader import (
     rebuild_candidate,
     verify_dossier,
 )
-from linuxlab.exam.events import verify_event_chain
+from linuxlab.exam.events import SYSTEM_ACTOR, record_event, verify_event_chain
 from linuxlab.exam.models import ExamEvent, ExamGrading, ExamSession, ExamSubmission
 from linuxlab.exam.regrading import regrade_session
 from linuxlab.exam.sessions import SessionStateError
 from linuxlab.exam.submissions import submission_content_hash, verify_submission
 from linuxlab.exam.tests._dossier_world import (
     NODE_ID,
+    UNRECORDED_NOTICE,
     World,
     as_json,
     members,
     new_signing_key,
+    origin_recorded_as,
     origin_says,
     pack,
     played_session,
     private_pem,
     raw_public,
+    readme_conditions,
     signature_file,
     to_json,
     with_log,
+    without_conditions,
 )
 from linuxlab.sync.dossier_keys import (
     NodeSigningKeyConfigurationError,
@@ -436,6 +440,104 @@ def test_a_level_the_node_holds_is_stated_as_it_is_held(world, node_key):
     problems = _problems(archive, trusted_public_key=raw_public(node_key))
     assert len(problems) == 1
     assert "E19" in problems[0]
+
+
+def _verified_offline(archive, node_key, django_db_blocker):
+    with django_db_blocker.block():
+        return verify_dossier(read_dossier(archive), trusted_public_key=raw_public(node_key))
+
+
+def test_the_readme_has_no_notice_when_the_log_recorded_the_conditions(
+    exported, node_key, django_db_blocker
+):
+    conditions = readme_conditions(exported.archive)
+
+    assert "Lưu ý" not in conditions
+    assert "Mức bảo vệ: có giám thị (supervised)" in conditions
+    assert "giám thị có mặt trong phòng" in conditions
+    assert _verified_offline(exported.archive, node_key, django_db_blocker).notes == ()
+
+
+def test_the_readme_says_when_the_log_never_recorded_the_conditions(
+    node_key, monkeypatch, django_db_blocker
+):
+    # A session planned before conditions were recorded: its row holds the
+    # defaults of migration 0013, its first event neither value.
+    origin_recorded_as(monkeypatch, without_conditions)
+
+    archive = _export(played_session()).archive
+
+    conditions = readme_conditions(archive)
+    # Before the values it is about, and nowhere else.
+    assert conditions.startswith(UNRECORDED_NOTICE + " Mục đích:")
+    assert members(archive)["README.txt"].decode("utf-8").count("Lưu ý:") == 1
+    # The values are stated as what they are: stored, not witnessed.
+    assert "Mục đích: thi thử, không lấy điểm (mock) -- giá trị Node đang lưu" in conditions
+    assert "Mức bảo vệ: supervised -- giá trị Node đang lưu" in conditions
+    assert "Hồ sơ không chứng minh ca này đã diễn ra như vậy" in conditions
+    # What the level does not do holds whatever was decided.
+    assert "Không có chế độ thi ở máy trạm (kiosk)" in conditions
+    # The reader, offline, finds the same: nothing wrong, and a note.
+    verification = _verified_offline(archive, node_key, django_db_blocker)
+    assert verification.problems == ()
+    assert verification.trusted is True
+    assert len(verification.notes) == 1
+
+
+@pytest.mark.parametrize(
+    "recorded",
+    [
+        {"purpose": "mock"},
+        {"protection_level": "supervised"},
+        {"purpose": None, "protection_level": None},
+        {"purpose": ["mock"], "protection_level": 1},
+        {"purpose": "graded", "protection_level": "kiosk"},
+    ],
+    ids=["purpose-only", "level-only", "null", "malformed", "contradicts"],
+)
+def test_the_readme_does_not_pass_a_wrong_record_off_as_a_missing_one(
+    node_key, monkeypatch, django_db_blocker, recorded
+):
+    origin_recorded_as(monkeypatch, lambda details: {**without_conditions(details), **recorded})
+
+    archive = _export(played_session()).archive
+
+    assert "Lưu ý" not in readme_conditions(archive)
+    verification = _verified_offline(archive, node_key, django_db_blocker)
+    assert len(verification.problems) == 1
+    assert verification.notes == ()
+
+
+def test_the_readme_has_no_notice_when_the_log_has_two_beginnings(
+    node_key, monkeypatch, django_db_blocker
+):
+    origin_recorded_as(monkeypatch, without_conditions)
+    world = played_session()
+    record_event(world.session, actor=SYSTEM_ACTOR, action="package.unlocked")
+
+    archive = _export(world).archive
+
+    assert "Lưu ý" not in readme_conditions(archive)
+    verification = _verified_offline(archive, node_key, django_db_blocker)
+    assert len(verification.problems) == 1
+    assert verification.notes == ()
+
+
+def test_the_readme_has_no_notice_when_the_log_has_no_beginning(
+    node_key, monkeypatch, django_db_blocker
+):
+    def renamed(session, *, action, **fields):
+        action = "session.planned" if action == "session.created" else action
+        return record_event(session, action=action, **fields)
+
+    monkeypatch.setattr("linuxlab.exam.sessions.record_event", renamed)
+
+    archive = _export(played_session()).archive
+
+    assert "Lưu ý" not in readme_conditions(archive)
+    verification = _verified_offline(archive, node_key, django_db_blocker)
+    assert len(verification.problems) == 1
+    assert verification.notes == ()
 
 
 # --- reading: no database --------------------------------------------------------------------

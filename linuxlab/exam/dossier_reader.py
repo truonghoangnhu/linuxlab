@@ -328,6 +328,25 @@ def counts(records):
     }
 
 
+def _origin_events(events):
+    """The events of a log, as records, that say how the session began."""
+    return [event for event in events if event["action"] in _ORIGIN_ACTIONS]
+
+
+def conditions_never_recorded(events):
+    """Whether the log shows one beginning of the session, and that event
+    holds neither its purpose nor its protection level: what a dossier
+    states about them is then only what the Node stored when it exported.
+    The exporter asks this for README.txt. Any other flaw of the log is
+    not this, and is for verify_dossier() to find."""
+    origins = _origin_events(events)
+    return (
+        len(origins) == 1
+        and isinstance(origins[0]["details"], dict)
+        and not {"purpose", "protection_level"} & set(origins[0]["details"])
+    )
+
+
 # --- verifying -------------------------------------------------------------------------------
 
 
@@ -581,7 +600,7 @@ def _check_conditions(records, problems, notes):
     or a value that is not what the manifest states, is a problem."""
     stated = records.manifest["conditions"]
     accepted = _check_stated_conditions(stated, problems)
-    origins = [event for event in records.events if event["action"] in _ORIGIN_ACTIONS]
+    origins = _origin_events(records.events)
     if not origins:
         problems.append(
             "events.json: no session.created or package.unlocked event: "

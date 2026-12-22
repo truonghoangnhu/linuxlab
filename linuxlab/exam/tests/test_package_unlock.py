@@ -75,6 +75,12 @@ from linuxlab.exam.sessions import (
     open_session,
 )
 from linuxlab.exam.staff import issue_staff_code, session_staff, sign_in_staff
+from linuxlab.exam.tests._dossier_world import (
+    UNRECORDED_NOTICE,
+    origin_recorded_as,
+    readme_conditions,
+    without_conditions,
+)
 from linuxlab.identity.models import Account, LearningContext, RoleAssignment
 from linuxlab.identity.services import assign_role, get_account, role_holders
 from linuxlab.publication.exam_crypto import public_key_fingerprint
@@ -778,11 +784,15 @@ def test_the_codes_printed_on_central_work_on_the_node(stored, central):
     assert verify_event_chain(session) == []
 
 
+@pytest.mark.parametrize("recorded", [True, False], ids=["recorded", "never-recorded"])
 def test_the_dossier_of_an_unlocked_session_verifies_after_refused_unlocks(
-    stored, central, tmp_path, monkeypatch, django_db_blocker
+    stored, central, tmp_path, monkeypatch, django_db_blocker, recorded
 ):
     # On the Node the conditions are recorded by package.unlocked, after
-    # the import and every refusal: the reader has to find them there.
+    # the import and every refusal: the README and the reader have to
+    # look for them there.
+    if not recorded:
+        origin_recorded_as(monkeypatch, without_conditions)
     signing_key = Ed25519PrivateKey.generate()
     key_path = tmp_path / "dossier-signing.key"
     key_path.write_bytes(
@@ -817,8 +827,11 @@ def test_the_dossier_of_an_unlocked_session_verifies_after_refused_unlocks(
         "package.unlocked",
     ]
     assert verification.problems == ()
-    assert verification.notes == ()
     assert verification.trusted is True
+    assert len(verification.notes) == (0 if recorded else 1)
+    conditions = readme_conditions(archive)
+    assert conditions.startswith("Mục đích:" if recorded else UNRECORDED_NOTICE + " Mục đích:")
+    assert ("Lưu ý" in conditions) is not recorded
 
 
 # --- the page where the code is typed ---------------------------------------------------------

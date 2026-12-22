@@ -236,6 +236,9 @@ def test_exam_dossier_doc_covers_key_export_verification_and_reconciliation():
     # E13 F01, F02: conditions the log does not support, earlier dossiers.
     prose = " ".join(text.split())
     assert "`NOTE:`" in prose
+    # Shown by both commands, and in the archive's own README.
+    assert "`manage_central_exam_results reconcile` prints the same `NOTE:`" in prose
+    assert "“Lưu ý: Nhật ký gốc không ghi nhận mục đích và mức bảo vệ của ca thi." in prose
     assert "`package.unlocked`" in prose
     assert "`session.created`" in prose
     assert "The dossier format is still version 1" in prose

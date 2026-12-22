@@ -47,6 +47,7 @@ from linuxlab.exam.dossier_reader import (
     MANIFEST,
     SIGNATURE,
     canonical_json,
+    conditions_never_recorded,
     counts,
     results_table,
 )
@@ -230,25 +231,46 @@ Máy trạm đã đăng ký trước, giám thị có mặt trong phòng, tín h
 được báo về màn hình giám thị. Không có chế độ thi ở máy trạm (kiosk): phần
 mềm không ngăn thí sinh mở ứng dụng khác, dùng thiết bị ngoài hay màn hình
 thứ hai. Phần mềm từ chối ca lấy điểm ở mức này."""
+# For a session whose log recorded neither value (as before migration
+# 0013): the README then says what is stored, not how the session was run.
+_CONDITIONS_UNRECORDED = """\
+Lưu ý: Nhật ký gốc không ghi nhận mục đích và mức bảo vệ của ca thi. Các giá
+trị dưới đây là dữ liệu Node lưu tại thời điểm xuất hồ sơ. Hồ sơ không chứng
+minh được điều kiện đã được xác lập khi lập ca."""
+_SUPERVISED_UNRECORDED_MEANS = """\
+Mức supervised theo định nghĩa: máy trạm đã đăng ký trước, giám thị có mặt
+trong phòng, tín hiệu rời cửa sổ được báo về màn hình giám thị. Hồ sơ không
+chứng minh ca này đã diễn ra như vậy. Không có chế độ thi ở máy trạm (kiosk):
+phần mềm không ngăn thí sinh mở ứng dụng khác, dùng thiết bị ngoài hay màn
+hình thứ hai."""
 _CONDITIONS_REFUSED = """\
 CẢNH BÁO: phần mềm không tổ chức ca nào với mục đích và mức bảo vệ này. Hai
 giá trị trên là điều Node đang lưu; lệnh kiểm tra hồ sơ sẽ báo đây là lỗi."""
 
 
-def _conditions_text(session):
+def _conditions_text(session, events):
     purpose, level = session.purpose, session.protection_level
-    lines = [
-        f"Mục đích:      {_PURPOSE_TEXT.get(purpose, purpose)}",
-        f"Mức bảo vệ:    {_PROTECTION_TEXT.get(level, level)}",
-    ]
+    if conditions_never_recorded(events):
+        lines = [
+            _CONDITIONS_UNRECORDED,
+            f"Mục đích:      {_PURPOSE_TEXT.get(purpose, purpose)} -- giá trị Node đang lưu",
+            f"Mức bảo vệ:    {level} -- giá trị Node đang lưu",
+        ]
+        supervised_means = _SUPERVISED_UNRECORDED_MEANS
+    else:
+        lines = [
+            f"Mục đích:      {_PURPOSE_TEXT.get(purpose, purpose)}",
+            f"Mức bảo vệ:    {_PROTECTION_TEXT.get(level, level)}",
+        ]
+        supervised_means = _SUPERVISED_MEANS
     if level == ProtectionLevel.SUPERVISED:
-        lines.append(_SUPERVISED_MEANS)
+        lines.append(supervised_means)
     if conditions_problem(purpose, level) is not None:
         lines.append(_CONDITIONS_REFUSED)
     return "\n".join(lines)
 
 
-def _readme(session, node_id, exported_at, exporter, role, fingerprint):
+def _readme(session, node_id, exported_at, exporter, role, fingerprint, events):
     return f"""HỒ SƠ CA KIỂM TRA TRÊN MÁY TÍNH (LinuxLab) -- định dạng {DOSSIER_FORMAT_VERSION}
 
 Ca:            {session.name}
@@ -279,7 +301,7 @@ Lệnh kiểm tra đối chiếu từng tệp với manifest, chữ ký với ma
 CHẤM LẠI từng bài từ câu trả lời đã niêm phong.
 
 ĐIỀU KIỆN TỔ CHỨC
-{_conditions_text(session)}
+{_conditions_text(session, events)}
 
 GIỚI HẠN CẦN BIẾT
 - Hồ sơ chứa đề, đáp án và họ tên thí sinh. Lưu như tài liệu mật và mã
@@ -383,6 +405,7 @@ def export_session_dossier(session, *, actor, node_id):
                 display_name(actor),
                 role,
                 key_fingerprint,
+                events,
             ),
         }
         if sorted(files) != list(DATA_FILES):
