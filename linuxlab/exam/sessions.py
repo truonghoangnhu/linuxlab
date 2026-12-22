@@ -23,6 +23,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from linuxlab.exam.attempts import end_due_attempts
+from linuxlab.exam.conditions import ProtectionLevel, Purpose, check_conditions
 from linuxlab.exam.events import record_event
 from linuxlab.exam.models import ExamAttempt, ExamCandidate, ExamSession
 from linuxlab.identity.models import RoleAssignment
@@ -78,16 +79,30 @@ def acting_role(actor, action, session):
     return ",".join(roles)
 
 
-def create_exam_session(*, exam_version, name, actor):
+def create_exam_session(
+    *,
+    exam_version,
+    name,
+    actor,
+    purpose=Purpose.MOCK.value,
+    protection_level=ProtectionLevel.SUPERVISED.value,
+):
     """A session that will sit exactly `exam_version`, with its own
     context for staff roles and an empty roster.
 
     `actor` must be allowed to plan exams ("exam.plan") and becomes the
     session's teacher, the one who plans its roster and staff.
+
+    `purpose` and `protection_level` are the conditions the session will
+    be sat under (ADR-020 point 4). They are set here, once, and written
+    to the first event of the session's log. SessionConditionsError when
+    the software runs no session under that pair -- today, anything but
+    a mock at the supervised level (ADR-020 point 5).
     """
     planning_roles = granting_roles(actor, "exam.plan")
     if not planning_roles:
         raise PermissionDenied("exam.plan is not allowed for this account")
+    check_conditions(purpose, protection_level)
     if not isinstance(name, str):
         raise ValueError("session name must be text")  # noqa: TRY004
     name = name.strip()
@@ -98,7 +113,13 @@ def create_exam_session(*, exam_version, name, actor):
     teacher = RoleAssignment.Role.INSTRUCTOR
     with transaction.atomic():
         context = create_learning_context(kind=EXAM_SESSION_CONTEXT_KIND, name=name)
-        session = ExamSession.objects.create(exam_version=exam_version, name=name, context=context)
+        session = ExamSession.objects.create(
+            exam_version=exam_version,
+            name=name,
+            context=context,
+            purpose=purpose,
+            protection_level=protection_level,
+        )
         record_event(
             session,
             actor=actor,
@@ -108,6 +129,8 @@ def create_exam_session(*, exam_version, name, actor):
             details={
                 "exam_public_id": str(exam_version.exam.public_id),
                 "exam_version": exam_version.version,
+                "purpose": session.purpose,
+                "protection_level": session.protection_level,
             },
         )
         assign_role(account=actor, role=teacher, context=context)
@@ -302,7 +325,11 @@ def session_allows(actor, action, session):
 def open_session(session, *, actor):
     """Open the session: from now until it is closed, its candidates can
     sign in (ADR-018 point 2). Releasing the paper is a separate, later
-    step. A session is opened once, after its access codes are issued."""
+    step. A session is opened once, after its access codes are issued.
+
+    SessionConditionsError when the session's stored purpose and
+    protection level are not a pair a session is run under: a graded
+    session is not opened at the supervised level (ADR-020 point 5)."""
     role = acting_role(actor, "exam.session.open", session)
     with transaction.atomic():
         locked_session = ExamSession.objects.select_for_update().get(pk=session.pk)
@@ -310,6 +337,7 @@ def open_session(session, *, actor):
             raise SessionStateError(f"the session is {locked_session.state}, not planned")
         if locked_session.codes_issued_at is None:
             raise SessionStateError("the session has no access codes yet")
+        check_conditions(locked_session.purpose, locked_session.protection_level)
         locked_session.state = ExamSession.State.OPEN
         locked_session.opened_at = timezone.now()
         locked_session.save(update_fields=["state", "opened_at"])

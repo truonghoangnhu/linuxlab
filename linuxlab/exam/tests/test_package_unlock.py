@@ -436,6 +436,8 @@ def test_unlocking_installs_the_session_as_it_was_planned(stored, central):
     assert session.name == "Ca sáng 10A1"
     assert session.state == ExamSession.State.PLANNED
     assert session.codes_issued_at is not None
+    # ADR-020 point 4: the conditions it was planned under come with it.
+    assert (session.purpose, session.protection_level) == ("mock", "supervised")
     assert session.context.public_id == central.context_public_id
     assert session.context.kind == "exam_session"
     assert session.exam_version.content_hash == central.exam_content_hash
@@ -558,6 +560,10 @@ def test_import_every_refusal_and_the_unlock_are_in_the_sessions_log(stored, cen
         "candidates": 3,
         "staff": 2,
         "questions": 4,
+        # ADR-020 point 4: on the Node the log of a session begins here,
+        # and so does the record of its conditions.
+        "purpose": "mock",
+        "protection_level": "supervised",
     }
     assert verify_event_chain(session) == []
     assert _attempts(stored)[-1] == ("unlocked", "M01")
@@ -634,7 +640,41 @@ def _candidate_without_code(payload):
 
 
 def _later_format(payload):
-    payload["format_version"] = 2
+    payload["format_version"] = 3
+
+
+def _earlier_format(payload):
+    # Format 1 did not state the purpose and the protection level.
+    payload["format_version"] = 1
+
+
+def _graded(payload):
+    payload["session"]["purpose"] = "graded"
+
+
+def _kiosk(payload):
+    payload["session"]["protection_level"] = "kiosk"
+
+
+def _graded_at_kiosk(payload):
+    payload["session"]["purpose"] = "graded"
+    payload["session"]["protection_level"] = "kiosk"
+
+
+def _unknown_purpose(payload):
+    payload["session"]["purpose"] = "practice"
+
+
+def _unknown_level(payload):
+    payload["session"]["protection_level"] = "open"
+
+
+def _purpose_missing(payload):
+    del payload["session"]["purpose"]
+
+
+def _level_missing(payload):
+    del payload["session"]["protection_level"]
 
 
 def _field_missing(payload):
@@ -655,6 +695,14 @@ def _same_number_twice(payload):
         _unknown_role,
         _candidate_without_code,
         _later_format,
+        _earlier_format,
+        _graded,
+        _kiosk,
+        _graded_at_kiosk,
+        _unknown_purpose,
+        _unknown_level,
+        _purpose_missing,
+        _level_missing,
         _field_missing,
         _same_number_twice,
     ],
@@ -666,6 +714,35 @@ def test_a_payload_that_does_not_hold_together_installs_nothing(keys, central, c
     assert _attempts(package) == [("install_failed", "")]
     assert ExamPackageImport.objects.get(pk=package.pk).state == ExamPackageImport.State.LOCKED
     assert _nothing_is_installed()
+
+
+def test_a_graded_session_in_a_package_is_refused_with_the_reason(keys, central):
+    _, refused = _unlock_changed(keys, central, _graded)
+
+    assert "ADR-020 point 5" in str(refused)
+
+
+def test_the_conditions_installed_are_the_ones_of_the_package(keys, central, monkeypatch):
+    # The exam-mode profile of backlog E19 does not exist; this test
+    # pretends it does, because while a mock at the supervised level is
+    # the only pair accepted, an installed value cannot be told from a
+    # default.
+    monkeypatch.setattr(
+        "linuxlab.exam.conditions.AVAILABLE_PROTECTION_LEVELS",
+        frozenset({"supervised", "kiosk"}),
+    )
+    payload = copy.deepcopy(central.content.payload)
+    _graded_at_kiosk(payload)
+    built = _build(keys, central.content, payload=payload)
+    package = _store(keys, built.package_bytes)
+
+    session = unlock_exam_package(package, built.unlock_code, now=IN_TIME)
+
+    stored = ExamSession.objects.get(pk=session.pk)
+    assert (stored.purpose, stored.protection_level) == ("graded", "kiosk")
+    unlocked = ExamEvent.objects.get(session=session, action="package.unlocked")
+    assert unlocked.details["purpose"] == "graded"
+    assert unlocked.details["protection_level"] == "kiosk"
 
 
 # --- after unlocking: the session runs on the Node with Central's codes ---------------------------

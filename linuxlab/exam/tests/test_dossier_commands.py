@@ -211,6 +211,8 @@ def test_verifying_against_the_nodes_key_says_the_dossier_is_intact(
     assert f"signed by: {signing_key_fingerprint(raw_public(node_key))}" in out
     assert "signature: valid, by the key given" in out
     assert "candidates: 3, submissions: 2, gradings: 2" in out
+    # ADR-020 point 4: whoever reads a result reads its conditions.
+    assert "conditions: purpose mock, protection level supervised" in out
     assert "OK: nothing wrong was found" in out
 
 

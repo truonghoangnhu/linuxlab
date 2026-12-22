@@ -336,6 +336,9 @@ def test_creating_a_session_is_recorded_with_its_creator_as_the_session_teacher(
     assert created.details == {
         "exam_public_id": exam_version.payload["exam_public_id"],
         "exam_version": exam_version.version,
+        # ADR-020 point 4: the conditions the session is planned under.
+        "purpose": "mock",
+        "protection_level": "supervised",
     }
     assert (assigned.sequence, assigned.action) == (2, "staff.assigned")
     assert (assigned.target_kind, assigned.target_public_id) == ("account", teacher.public_id)

@@ -56,6 +56,7 @@ from linuxlab.assessment.archive import (
 )
 from linuxlab.assessment.default_registry import build_default_question_registry
 from linuxlab.exam.attempts import build_variant, variant_signature
+from linuxlab.exam.conditions import conditions_problem
 from linuxlab.exam.events import verify_event_records
 from linuxlab.exam.grading import score_submission
 from linuxlab.exam.services import exam_version_content_hash
@@ -541,6 +542,18 @@ def _check_manifest_facts(records, problems):
     checks = manifest["checks_at_export"]
     if checks["event_chain"] or checks["submissions"]:
         problems.append(f"{MANIFEST}: the Node found problems when it exported")
+    # ADR-020 points 4 and 5: the dossier states the purpose and the
+    # protection level, and they are a pair a session is run under.
+    conditions = manifest["conditions"]
+    if not isinstance(conditions, dict) or set(conditions) != {"purpose", "protection_level"}:
+        problems.append(f"{MANIFEST}: the conditions of the session are not stated as the format says")
+    else:
+        refused = conditions_problem(conditions["purpose"], conditions["protection_level"])
+        if refused is not None:
+            problems.append(
+                f"{MANIFEST}: the conditions of the session are not ones a session is run "
+                f"under: {refused}"
+            )
 
 
 def verify_dossier(dossier, *, trusted_public_key=None):

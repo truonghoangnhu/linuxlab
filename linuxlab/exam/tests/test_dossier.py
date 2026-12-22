@@ -34,7 +34,7 @@ from linuxlab.exam.dossier_reader import (
     verify_dossier,
 )
 from linuxlab.exam.events import verify_event_chain
-from linuxlab.exam.models import ExamEvent, ExamGrading, ExamSubmission
+from linuxlab.exam.models import ExamEvent, ExamGrading, ExamSession, ExamSubmission
 from linuxlab.exam.regrading import regrade_session
 from linuxlab.exam.sessions import SessionStateError
 from linuxlab.exam.submissions import submission_content_hash, verify_submission
@@ -211,9 +211,8 @@ def test_the_manifest_says_which_session_of_which_node_and_how_much(world, expor
     }
     assert manifest["last_event"] == {"sequence": last.sequence, "event_hash": last.event_hash}
     assert manifest["checks_at_export"] == {"event_chain": [], "submissions": []}
-    # ADR-020 point 4: the session does not record these yet, and the
-    # dossier does not pretend it does.
-    assert manifest["conditions"] == {"protection_level": None, "purpose": None}
+    # ADR-020 point 4: the conditions the session was planned under.
+    assert manifest["conditions"] == {"protection_level": "supervised", "purpose": "mock"}
 
 
 def test_the_file_name_names_the_session(world, exported):
@@ -395,6 +394,55 @@ def test_the_readme_states_what_the_dossier_is_and_its_limits(exported):
     assert "quản trị máy chủ" in readme
     assert "tín hiệu" in readme
     assert "đáp án" in readme
+
+
+def test_the_readme_says_under_which_conditions_the_session_ran(exported):
+    # ADR-020 point 4: anyone reading a result knows the conditions, and
+    # the dossier claims no more protection than there was.
+    readme = members(exported.archive)["README.txt"].decode("utf-8")
+
+    assert "ĐIỀU KIỆN TỔ CHỨC" in readme
+    assert "thi thử, không lấy điểm (mock)" in readme
+    assert "có giám thị (supervised)" in readme
+    assert "Không có chế độ thi ở máy trạm (kiosk)" in readme
+    assert "chưa được ghi" not in readme
+    assert "CẢNH BÁO" not in readme
+
+
+def test_the_conditions_in_the_dossier_are_the_ones_stored_with_the_session(world, node_key):
+    # A row changed around the software: the dossier states what the
+    # Node holds, and the reader says that no session runs under that.
+    ExamSession.objects.filter(pk=world.session.pk).update(purpose="graded")
+
+    archive = _export(world).archive
+
+    manifest = as_json(members(archive)["manifest.json"])
+    assert manifest["conditions"] == {"protection_level": "supervised", "purpose": "graded"}
+    readme = members(archive)["README.txt"].decode("utf-8")
+    assert "lấy điểm (graded)" in readme
+    assert "thi thử" not in readme
+    assert "CẢNH BÁO: phần mềm không tổ chức ca nào" in readme
+    problems = _problems(archive, trusted_public_key=raw_public(node_key))
+    assert len(problems) == 1
+    assert "manifest.json: the conditions of the session" in problems[0]
+    assert "ADR-020 point 5" in problems[0]
+
+
+def test_a_level_the_node_holds_is_stated_as_it_is_held(world, node_key):
+    ExamSession.objects.filter(pk=world.session.pk).update(protection_level="kiosk")
+
+    archive = _export(world).archive
+
+    manifest = as_json(members(archive)["manifest.json"])
+    assert manifest["conditions"] == {"protection_level": "kiosk", "purpose": "mock"}
+    readme = members(archive)["README.txt"].decode("utf-8")
+    assert "Mức bảo vệ:    chế độ thi ở máy trạm (kiosk)" in readme
+    # What the supervised level means is said of the supervised level only.
+    assert "Phần mềm từ chối ca lấy điểm ở mức này" not in readme
+    assert "CẢNH BÁO: phần mềm không tổ chức ca nào" in readme
+    problems = _problems(archive, trusted_public_key=raw_public(node_key))
+    assert len(problems) == 1
+    assert "E19" in problems[0]
 
 
 # --- reading: no database --------------------------------------------------------------------
@@ -650,6 +698,54 @@ def test_a_changed_text_file_no_longer_matches_the_manifest(exported):
         forged = pack({**files, name: files[name] + b"x"})
 
         assert f"{name}: does not match the hash in the manifest" in _problems(forged)
+
+
+def _conditions(**values):
+    def change(manifest):
+        manifest["conditions"] = values
+        return manifest
+
+    return change
+
+
+@pytest.mark.parametrize(
+    "conditions",
+    [
+        {"purpose": "graded", "protection_level": "supervised"},
+        {"purpose": "graded", "protection_level": "kiosk"},
+        {"purpose": "mock", "protection_level": "kiosk"},
+        {"purpose": None, "protection_level": None},
+        {"purpose": "mock", "protection_level": "high"},
+        {"purpose": "mock"},
+        {"purpose": "mock", "protection_level": "supervised", "proctored": True},
+    ],
+)
+def test_conditions_no_session_runs_under_are_a_problem_even_when_signed(
+    exported, node_key, django_db_blocker, conditions
+):
+    # Signed again with the Node's own key: only the content gives it away.
+    forged = _forge(exported.archive, manifest=_conditions(**conditions), signing_key=node_key)
+
+    with django_db_blocker.block():
+        verification = verify_dossier(read_dossier(forged), trusted_public_key=raw_public(node_key))
+
+    assert verification.signature_valid
+    assert verification.trusted
+    assert len(verification.problems) == 1
+    assert verification.problems[0].startswith("manifest.json: the conditions of the session")
+    assert not verification.intact
+
+
+def test_a_manifest_without_conditions_is_a_problem(exported, node_key):
+    def without(manifest):
+        del manifest["conditions"]
+        return manifest
+
+    forged = _forge(exported.archive, manifest=without, signing_key=node_key)
+
+    problems = _problems(forged, trusted_public_key=raw_public(node_key))
+
+    assert problems == ["manifest.json: not what the format says: it could not be checked"]
 
 
 def test_a_manifest_changed_to_fit_no_longer_matches_the_signature(exported, node_key):

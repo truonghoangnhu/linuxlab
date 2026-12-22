@@ -74,7 +74,7 @@ own, and the log shows every export.
 
 | File | Content |
 | --- | --- |
-| `manifest.json` | The session, the Node, the paper's hash, the counts, where the event log ends, and the SHA-256 and size of every file below |
+| `manifest.json` | The session, the Node, the paper's hash, the purpose and the protection level of the session (`"conditions"`), the counts, where the event log ends, and the SHA-256 and size of every file below |
 | `signature.json` | The Node's Ed25519 signature over `manifest.json`, the public key and its fingerprint |
 | `exam-version.json` | The frozen paper |
 | `questions.json` | Every question version the paper names, and every corrected version a regrade used: content, **answer keys**, scoring |
@@ -101,9 +101,17 @@ It holds no access code, no hash of one, no password and no private key.
 - A valid signature of an unknown key is worth nothing. Always verify
   against the Node's public key, or compare the fingerprint with the one
   registered on Central.
-- The protection level and the purpose of the session are not recorded
-  with a session by this version, so the dossier states them as not
-  recorded (`"conditions"` in the manifest) instead of claiming a level.
+- The dossier states under which conditions the session was sat
+  (`"conditions"` in the manifest, and in plain words in `README.txt`):
+  its purpose, `mock` or `graded`, and its protection level, `supervised`
+  or `kiosk`. They are set when the session is planned and stored with
+  it. `supervised` means registered workstations, invigilators in the
+  room and the signals on the invigilator screen; it does **not** mean
+  that a candidate was kept from opening another program. The software
+  runs only `mock` sessions at the `supervised` level until the
+  workstation exam-mode profile exists, so every dossier of this version
+  says `mock` and `supervised`. Verification reports any other pair as a
+  problem.
 - Events such as a lost focus are signals for the invigilator, not
   evidence of cheating.
 - The history of every single save stays in the Node's database. The
