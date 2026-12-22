@@ -39,11 +39,13 @@ from linuxlab.exam.tests._dossier_world import (
     as_json,
     members,
     new_signing_key,
+    origin_says,
     pack,
     played_session,
     private_pem,
     public_pem,
     to_json,
+    with_log,
 )
 from linuxlab.ops.tests._world import HttpBridgeTransport
 from linuxlab.sync.authentication import issue_node_registration
@@ -240,6 +242,30 @@ def test_a_dossier_that_does_not_verify_is_not_compared(registered, transport):
 
 
 # --- missing, conflicting, extra -------------------------------------------------------------
+
+
+def test_a_dossier_whose_log_contradicts_its_conditions_is_not_compared(
+    registered, transport, node_key
+):
+    # Signed with the key Central holds for the Node, and every result
+    # arrived: only the conditions disagree (E13 F01).
+    world = played_session()
+    _flush(transport)
+    archive = export_session_dossier(
+        world.session, actor=world.invigilator, node_id=NODE_ID
+    ).archive
+    contradicting = with_log(
+        archive, origin_says(purpose="graded", protection_level="supervised"), node_key
+    )
+
+    report = reconcile_dossier(read_dossier(contradicting))
+
+    assert report.key_state == "active"
+    assert report.verification.signature_valid is True
+    assert report.verification.trusted is True
+    assert len(report.verification.problems) == 1
+    assert report.compared is False
+    assert report.agrees is False
 
 
 def test_a_result_that_never_arrived_is_missing(registered, transport, settings):

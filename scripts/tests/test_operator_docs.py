@@ -233,6 +233,16 @@ def test_exam_dossier_doc_covers_key_export_verification_and_reconciliation():
     assert "not recorded" not in text
     for word in ("`mock`", "`supervised`", "`graded`", "`kiosk`", '`"conditions"`'):
         assert word in text, f"exam-dossier.md must explain {word}"
+    # E13 F01, F02: conditions the log does not support, earlier dossiers.
+    prose = " ".join(text.split())
+    assert "`NOTE:`" in prose
+    assert "`package.unlocked`" in prose
+    assert "`session.created`" in prose
+    assert "The dossier format is still version 1" in prose
+    assert "`null`" in prose
+    assert "does not by itself mean that the archive was tampered with" in prose
+    assert "Keep the original signed archive unchanged" in prose
+    assert "not proof" in prose
     # Central: listing, failures, reconciliation, regrade.
     assert "manage_central_exam_results list --session" in text
     assert "manage_central_exam_results failed" in text

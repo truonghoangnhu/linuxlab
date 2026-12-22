@@ -19,11 +19,13 @@ from linuxlab.exam.tests._dossier_world import (
     as_json,
     members,
     new_signing_key,
+    origin_says,
     pack,
     played_session,
     private_pem,
     public_pem,
     raw_public,
+    with_log,
 )
 from linuxlab.sync.dossier_keys import signing_key_fingerprint
 
@@ -250,6 +252,47 @@ def test_a_changed_dossier_fails_verification_and_says_why(dossier_file, public_
     assert "PROBLEM: results.csv: does not match the hash in the manifest" in out.getvalue()
     assert "PROBLEM: results.csv: does not match the records" in out.getvalue()
     assert "OK" not in out.getvalue()
+
+
+def test_conditions_the_log_contradicts_fail_verification_under_a_valid_signature(
+    dossier_file, public_key_file, node_key
+):
+    dossier_file.write_bytes(
+        with_log(
+            dossier_file.read_bytes(),
+            origin_says(purpose="graded", protection_level="kiosk"),
+            node_key,
+        )
+    )
+    out = io.StringIO()
+
+    with pytest.raises(CommandError, match="1 problem"):
+        call_command(
+            "manage_exam_dossier",
+            "verify",
+            str(dossier_file),
+            "--public-key-file",
+            str(public_key_file),
+            stdout=out,
+        )
+
+    assert "signature: valid, by the key given" in out.getvalue()
+    assert "PROBLEM: events.json: event 1 (session.created)" in out.getvalue()
+    assert "OK" not in out.getvalue()
+
+
+def test_conditions_the_log_never_recorded_are_noted_beside_the_result(
+    dossier_file, public_key_file, node_key
+):
+    assert "NOTE:" not in _run("manage_exam_dossier", "verify", str(dossier_file))
+    dossier_file.write_bytes(with_log(dossier_file.read_bytes(), origin_says(), node_key))
+
+    out = _run(
+        "manage_exam_dossier", "verify", str(dossier_file), "--public-key-file", str(public_key_file)
+    )
+
+    assert "NOTE: events.json: event 1 (session.created) records neither" in out
+    assert "OK: nothing wrong was found" in out
 
 
 def test_a_dossier_of_another_key_fails_verification(dossier_file, tmp_path):

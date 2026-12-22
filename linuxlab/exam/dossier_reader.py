@@ -32,7 +32,8 @@ the signature against the manifest; then the records against each other
 end the manifest states, every variant against its seed, every sealed
 submission against its hash, its attempt and its sealing event, every
 grading by GRADING AGAIN from the sealed answers and the question
-records, and the results table against all of it.
+records, the results table against all of it, and the conditions the
+manifest states against the ones the log recorded when the session began.
 
 A valid signature says the manifest was signed by the key in
 signature.json. Whose key that is, the reader must know from elsewhere:
@@ -101,6 +102,12 @@ RESULTS_HEADER = (
 
 # More than any session produces; an archive claiming more is not read.
 _MAX_TOTAL_BYTES = 256 * 1024 * 1024
+
+# The events a session's log takes its conditions from: planned on this
+# instance, or installed from an exam package. The software writes exactly
+# one of them, once -- package.unlocked after the package's import and
+# every refused unlock, so it is found by its action, not by its place.
+_ORIGIN_ACTIONS = ("session.created", "package.unlocked")
 
 # What a record that is not what the format says makes the checks raise.
 _MALFORMED = (LookupError, TypeError, ValueError, AttributeError, ArithmeticError)
@@ -335,6 +342,8 @@ class DossierVerification:
     # That key is the `trusted_public_key` the caller gave; None when the
     # caller gave none.
     trusted: bool | None
+    # What the dossier cannot show although nothing in it is wrong, as text.
+    notes: tuple = ()
 
     @property
     def intact(self):
@@ -542,18 +551,74 @@ def _check_manifest_facts(records, problems):
     checks = manifest["checks_at_export"]
     if checks["event_chain"] or checks["submissions"]:
         problems.append(f"{MANIFEST}: the Node found problems when it exported")
-    # ADR-020 points 4 and 5: the dossier states the purpose and the
-    # protection level, and they are a pair a session is run under.
-    conditions = manifest["conditions"]
+
+
+def _check_stated_conditions(conditions, problems):
+    """ADR-020 points 4 and 5: the dossier states the purpose and the
+    protection level, and they are a pair a session is run under. Returns
+    whether they are."""
     if not isinstance(conditions, dict) or set(conditions) != {"purpose", "protection_level"}:
         problems.append(f"{MANIFEST}: the conditions of the session are not stated as the format says")
-    else:
-        refused = conditions_problem(conditions["purpose"], conditions["protection_level"])
-        if refused is not None:
-            problems.append(
-                f"{MANIFEST}: the conditions of the session are not ones a session is run "
-                f"under: {refused}"
-            )
+        return False
+    refused = conditions_problem(conditions["purpose"], conditions["protection_level"])
+    if refused is not None:
+        problems.append(
+            f"{MANIFEST}: the conditions of the session are not ones a session is run "
+            f"under: {refused}"
+        )
+        return False
+    return True
+
+
+def _check_conditions(records, problems, notes):
+    """The conditions the manifest states, by the rule every session is
+    held to, and against what the log recorded when the session began.
+
+    An event from before conditions were recorded (migration 0013) holds
+    neither of the two. That is no contradiction, and no evidence either:
+    it is noted. The format cannot tell such an event from a later one
+    that should hold them and does not. One of the two without the other,
+    or a value that is not what the manifest states, is a problem."""
+    stated = records.manifest["conditions"]
+    accepted = _check_stated_conditions(stated, problems)
+    origins = [event for event in records.events if event["action"] in _ORIGIN_ACTIONS]
+    if not origins:
+        problems.append(
+            "events.json: no session.created or package.unlocked event: "
+            "the log does not show under which conditions the session began"
+        )
+        return
+    if len(origins) > 1:
+        sequences = ", ".join(str(event["sequence"]) for event in origins)
+        problems.append(
+            f"events.json: events {sequences} each say how the session began: "
+            "the log does not show under which conditions it did"
+        )
+        return
+    (origin,) = origins
+    where = f"events.json: event {origin['sequence']} ({origin['action']})"
+    details = origin["details"]
+    if not isinstance(details, dict):
+        problems.append(f"{where}: its details are not what the format says")
+        return
+    missing = [name for name in ("purpose", "protection_level") if name not in details]
+    if len(missing) == 1:
+        problems.append(f"{where} records no {missing[0]}, only the other condition of the session")
+    elif not accepted:
+        # Said above: there is no accepted pair to hold the log against.
+        return
+    elif missing:
+        notes.append(
+            f"{where} records neither the purpose nor the protection level of the session: "
+            "the conditions in the manifest are what the Node stored when it exported, "
+            "not evidence of what was recorded when the session began"
+        )
+    elif any(details[name] != stated[name] for name in stated):
+        problems.append(
+            f"{where} records purpose {details['purpose']!r} and protection level "
+            f"{details['protection_level']!r}, but the manifest states purpose "
+            f"{stated['purpose']!r} and protection level {stated['protection_level']!r}"
+        )
 
 
 def verify_dossier(dossier, *, trusted_public_key=None):
@@ -562,6 +627,7 @@ def verify_dossier(dossier, *, trusted_public_key=None):
     list. `trusted_public_key` is the 32 raw bytes of the Ed25519 key the
     caller knows to be the Node's."""
     problems = []
+    notes = []
     _check_files(dossier, problems)
     signature_valid, trusted = _check_signature(dossier, trusted_public_key, problems)
     try:
@@ -580,6 +646,7 @@ def verify_dossier(dossier, *, trusted_public_key=None):
             ("gradings.json", lambda: _check_gradings(records, problems)),
             ("results.csv", lambda: _check_results(dossier, records, problems)),
             (MANIFEST, lambda: _check_manifest_facts(records, problems)),
+            (MANIFEST, lambda: _check_conditions(records, problems, notes)),
         ):
             try:
                 check()
@@ -592,6 +659,7 @@ def verify_dossier(dossier, *, trusted_public_key=None):
         ),
         signature_valid=signature_valid,
         trusted=trusted,
+        notes=tuple(notes),
     )
 
 

@@ -2,6 +2,8 @@
 the session dossier (Phase 2 backlog E13). All data is synthetic.
 """
 
+import base64
+import hashlib
 import io
 import json
 import uuid
@@ -27,6 +29,7 @@ from linuxlab.assessment.services import (
 from linuxlab.exam.access import issue_access_codes, sign_in_candidate
 from linuxlab.exam.attempts import get_attempt, hand_in_attempt
 from linuxlab.exam.clock import release_paper
+from linuxlab.exam.events import GENESIS_HASH, _hash_fields
 from linuxlab.exam.responses import save_response
 from linuxlab.exam.services import create_exam, freeze_exam_version
 from linuxlab.exam.sessions import (
@@ -39,6 +42,7 @@ from linuxlab.exam.sessions import (
 )
 from linuxlab.identity.models import Account, RoleAssignment
 from linuxlab.identity.services import assign_role
+from linuxlab.sync.dossier_keys import signing_key_fingerprint
 
 Role = RoleAssignment.Role
 NODE_ID = uuid.UUID("11111111-2222-4333-8444-555555555555")
@@ -213,3 +217,61 @@ def as_json(content):
 
 def to_json(value):
     return (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=1) + "\n").encode("utf-8")
+
+
+def signature_file(manifest_bytes, signing_key):
+    """The signature.json of a manifest signed with this key."""
+    public_key = raw_public(signing_key)
+    return to_json(
+        {
+            "algorithm": "ed25519",
+            "key_fingerprint": signing_key_fingerprint(public_key),
+            "public_key": base64.b64encode(public_key).decode("ascii"),
+            "signature": base64.b64encode(signing_key.sign(manifest_bytes)).decode("ascii"),
+        }
+    )
+
+
+# The two events a session's log takes its conditions from.
+ORIGIN_ACTIONS = ("session.created", "package.unlocked")
+
+
+def with_log(archive, change, signing_key, *, conditions=None):
+    """The dossier a Node would have exported had its log been
+    `change(events)`: numbered and hash-chained again, the manifest
+    naming its end, its count and its file hash, and signed with
+    `signing_key`. So nothing but what the log SAYS can be found wrong.
+    `conditions` replaces the ones the manifest states."""
+    files = members(archive)
+    manifest = as_json(files["manifest.json"])
+    events = change(as_json(files["events.json"]))
+    previous_hash = GENESIS_HASH
+    for sequence, event in enumerate(events, start=1):
+        event.pop("event_hash", None)
+        event.update(sequence=sequence, previous_hash=previous_hash)
+        previous_hash = event["event_hash"] = _hash_fields(event)
+    files["events.json"] = to_json(events)
+    manifest["last_event"] = {"sequence": len(events), "event_hash": previous_hash}
+    manifest["counts"]["events"] = len(events)
+    if conditions is not None:
+        manifest["conditions"] = conditions
+    for entry in manifest["files"]:
+        entry["sha256"] = hashlib.sha256(files[entry["name"]]).hexdigest()
+        entry["bytes"] = len(files[entry["name"]])
+    files["manifest.json"] = to_json(manifest)
+    files["signature.json"] = signature_file(files["manifest.json"], signing_key)
+    return pack(files)
+
+
+def origin_says(**conditions):
+    """A change for with_log(): the event the session began with records
+    exactly these conditions -- none of them when called with nothing."""
+
+    def change(events):
+        (origin,) = [event for event in events if event["action"] in ORIGIN_ACTIONS]
+        for name in ("purpose", "protection_level"):
+            origin["details"].pop(name, None)
+        origin["details"].update(conditions)
+        return events
+
+    return change

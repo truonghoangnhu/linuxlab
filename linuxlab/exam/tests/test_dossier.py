@@ -44,11 +44,14 @@ from linuxlab.exam.tests._dossier_world import (
     as_json,
     members,
     new_signing_key,
+    origin_says,
     pack,
     played_session,
     private_pem,
     raw_public,
+    signature_file,
     to_json,
+    with_log,
 )
 from linuxlab.sync.dossier_keys import (
     NodeSigningKeyConfigurationError,
@@ -130,17 +133,7 @@ def _forge(archive, changes=None, *, manifest=None, signing_key=None, fix_manife
     if fix_manifest or manifest is not None:
         files["manifest.json"] = to_json(listing)
     if signing_key is not None:
-        public_key = raw_public(signing_key)
-        files["signature.json"] = to_json(
-            {
-                "algorithm": "ed25519",
-                "key_fingerprint": signing_key_fingerprint(public_key),
-                "public_key": base64.b64encode(public_key).decode("ascii"),
-                "signature": base64.b64encode(signing_key.sign(files["manifest.json"])).decode(
-                    "ascii"
-                ),
-            }
-        )
+        files["signature.json"] = signature_file(files["manifest.json"], signing_key)
     return pack(files)
 
 
@@ -746,6 +739,233 @@ def test_a_manifest_without_conditions_is_a_problem(exported, node_key):
     problems = _problems(forged, trusted_public_key=raw_public(node_key))
 
     assert problems == ["manifest.json: not what the format says: it could not be checked"]
+
+
+# The conditions the manifest states against the ones the log recorded when
+# the session began (E13 F01). Every dossier here has its log chained again
+# and is signed with the Node's own key: only what the log says is wrong.
+
+
+def _package_log(*, refusals=2):
+    """The log of a session that came in a package: the import and every
+    refused unlock come before the event that records its conditions."""
+
+    def change(events):
+        created = events[0]
+        assert created["action"] == "session.created"
+
+        def of_the_package(action, **details):
+            return {
+                **created,
+                "actor_kind": "system",
+                "actor_public_id": None,
+                "role": "",
+                "action": action,
+                "details": details,
+            }
+
+        return [
+            of_the_package("package.imported"),
+            *[
+                of_the_package("package.unlock_refused", reason="wrong_code")
+                for _ in range(refusals)
+            ],
+            of_the_package("package.unlocked", purpose="mock", protection_level="supervised"),
+            *events[1:],
+        ]
+
+    return change
+
+
+def _then(*changes):
+    def change(events):
+        for one in changes:
+            events = one(events)
+        return events
+
+    return change
+
+
+# Both ways a session's log can begin: planned here, or unlocked here.
+BEGINNINGS = pytest.mark.parametrize(
+    "beginning", [_then(), _package_log()], ids=["planned", "unlocked"]
+)
+
+
+@pytest.fixture
+def verified(exported, node_key, django_db_blocker):
+    """Verifies the dossier with another log, against the Node's key and
+    with the database blocked."""
+
+    def verify(change, conditions=None):
+        archive = with_log(exported.archive, change, node_key, conditions=conditions)
+        with django_db_blocker.block():
+            verification = verify_dossier(
+                read_dossier(archive), trusted_public_key=raw_public(node_key)
+            )
+        # Whatever is wrong with the conditions, the signature is not.
+        assert verification.signature_valid is True
+        assert verification.trusted is True
+        return verification
+
+    return verify
+
+
+@pytest.mark.parametrize("refusals", [None, 0, 3])
+def test_conditions_the_log_recorded_as_the_manifest_states_them_verify(verified, refusals):
+    beginning = _then() if refusals is None else _package_log(refusals=refusals)
+
+    verification = verified(beginning)
+
+    assert verification.problems == ()
+    assert verification.notes == ()
+    assert verification.intact is True
+
+
+@BEGINNINGS
+@pytest.mark.parametrize(
+    ("purpose", "level"), [("graded", "supervised"), ("mock", "kiosk"), ("graded", "kiosk")]
+)
+def test_a_log_that_recorded_other_conditions_than_the_manifest_states_is_a_problem(
+    verified, beginning, purpose, level
+):
+    verification = verified(_then(beginning, origin_says(purpose=purpose, protection_level=level)))
+
+    assert verification.intact is False
+    (problem,) = verification.problems
+    assert problem.startswith("events.json: event ")
+    # Both sides are named, so that an operator knows what to look for.
+    assert f"purpose '{purpose}' and protection level '{level}'" in problem
+    assert "purpose 'mock' and protection level 'supervised'" in problem
+
+
+@pytest.mark.parametrize(
+    ("purpose", "level"), [("graded", "supervised"), ("mock", "kiosk"), ("graded", "kiosk")]
+)
+def test_a_refused_pair_is_a_problem_also_when_the_log_and_the_manifest_agree(
+    verified, purpose, level
+):
+    pair = {"purpose": purpose, "protection_level": level}
+
+    verification = verified(origin_says(**pair), conditions=pair)
+
+    assert verification.intact is False
+    (problem,) = verification.problems
+    assert problem.startswith("manifest.json: the conditions of the session are not ones")
+
+
+@BEGINNINGS
+@pytest.mark.parametrize(
+    ("recorded", "missing"),
+    [({"purpose": "mock"}, "protection_level"), ({"protection_level": "supervised"}, "purpose")],
+)
+def test_a_log_that_recorded_one_condition_only_is_a_problem(
+    verified, beginning, recorded, missing
+):
+    # The one that is there agrees with the manifest: that is not enough.
+    verification = verified(_then(beginning, origin_says(**recorded)))
+
+    assert verification.intact is False
+    assert verification.notes == ()
+    (problem,) = verification.problems
+    assert f"records no {missing}" in problem
+
+
+@pytest.mark.parametrize(
+    ("purpose", "level"),
+    [
+        (None, None),
+        ("mock", None),
+        ("", "supervised"),
+        ("MOCK", "supervised"),
+        (["mock"], "supervised"),
+        ("mock", {"level": "supervised"}),
+        (True, 1),
+    ],
+)
+def test_malformed_conditions_in_the_log_are_a_problem_and_no_historical_absence(
+    verified, purpose, level
+):
+    verification = verified(origin_says(purpose=purpose, protection_level=level))
+
+    assert verification.intact is False
+    assert verification.notes == ()
+    assert len(verification.problems) == 1
+
+
+def test_details_that_are_no_object_are_a_problem_and_no_historical_absence(verified):
+    def no_object(events):
+        events[0]["details"] = ["mock", "supervised"]
+        return events
+
+    verification = verified(no_object)
+
+    assert verification.intact is False
+    assert verification.notes == ()
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        {"purpose": "graded", "protection_level": "kiosk"},
+        {"purpose": "mock", "protection_level": "supervised"},
+        {},
+    ],
+    ids=["contradicts", "repeats", "records-nothing"],
+)
+@pytest.mark.parametrize("contradicting_comes_first", [False, True])
+def test_a_log_with_two_beginnings_is_a_problem_whichever_would_fit(
+    verified, second, contradicting_comes_first
+):
+    def twice(events):
+        other = copy.deepcopy(events[0])
+        other["action"] = "package.unlocked"
+        other["details"] = second
+        events.insert(0 if contradicting_comes_first else 1, other)
+        return events
+
+    verification = verified(twice)
+
+    assert verification.intact is False
+    assert verification.notes == ()
+    (problem,) = verification.problems
+    assert "events 1, 2" in problem
+
+
+def test_a_log_without_a_beginning_is_a_problem(verified):
+    verification = verified(lambda events: events[1:])
+
+    assert verification.intact is False
+    assert verification.notes == ()
+    (problem,) = verification.problems
+    assert "no session.created or package.unlocked event" in problem
+
+
+@BEGINNINGS
+def test_a_log_from_before_conditions_were_recorded_verifies_with_a_note(verified, beginning):
+    # A session planned before migration 0013: its event holds neither
+    # field, its row got mock/supervised from the migration. Nothing
+    # contradicts the manifest, and nothing in the log supports it. A log
+    # that ought to hold them and does not looks exactly the same.
+    verification = verified(_then(beginning, origin_says()))
+
+    assert verification.problems == ()
+    assert verification.intact is True
+    (note,) = verification.notes
+    assert "records neither the purpose nor the protection level" in note
+    assert "not evidence" in note
+
+
+def test_an_earlier_dossier_that_states_no_conditions_is_signed_trusted_and_a_problem(verified):
+    # As exported before the conditions were stored with a session (E13
+    # F02): format 1 as well, both values null, nothing in the log.
+    verification = verified(
+        origin_says(), conditions={"purpose": None, "protection_level": None}
+    )
+
+    assert verification.intact is False
+    (problem,) = verification.problems
+    assert problem.startswith("manifest.json: the conditions of the session")
 
 
 def test_a_manifest_changed_to_fit_no_longer_matches_the_signature(exported, node_key):
