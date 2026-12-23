@@ -118,6 +118,15 @@ def machine(tool, tmp_path, monkeypatch):
     for name, value in vars(tool).items():
         if name.isupper() and isinstance(value, Path) and name != "SOURCE":
             monkeypatch.setattr(tool, name, tmp_path / "root" / str(value).lstrip("/"))
+    # A path may also come from the configuration, past the loop above. As
+    # root such a mistake would change the machine the tests run on.
+    mkdir = Path.mkdir
+
+    def mkdir_of_the_test(path, *args, **kwargs):
+        assert path.is_relative_to(tmp_path), f"{path} is outside the directory of the test"
+        return mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir_of_the_test)
     monkeypatch.setattr(tool, "USB", tmp_path / "sys/usb")
     monkeypatch.setattr(tool, "DRM", tmp_path / "sys/drm")
     for path, text in ((tool.SYSRQ, "176\n"), (tool.FOREGROUND, "tty7\n"), (tool.MOUNTS, "")):
@@ -713,7 +722,9 @@ def test_installing_twice_is_installing_once_and_uninstalling_leaves_nothing(
     tool, machine, tmp_path
 ):
     root = tmp_path / "root"
-    (tmp_path / "conf").write_text(CONFIG)
+    policies = root / "etc/opt/chrome/policies/managed"
+    policies.mkdir(parents=True)
+    (tmp_path / "conf").write_text(f"{CONFIG}browser_policy_dir = {policies}\n")
     tool.write_file(root / "etc/pam.d/other", "kept")
     before = _snapshot(root)
     certificate = tmp_path / "root.crt"
