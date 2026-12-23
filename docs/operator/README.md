@@ -45,6 +45,9 @@ exam sessions.
 building the encrypted exam package on Central, importing it on the Node,
 and unlocking it in the exam room with the unlock code.
 
+[exam-results.md](exam-results.md) — how sealed submissions reach Central,
+what Central keeps, and requeueing results after a long outage.
+
 ## I need to back up or recover a deployment
 
 [backup-restore.md](backup-restore.md) — database dump/restore procedure,

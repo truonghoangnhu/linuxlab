@@ -896,6 +896,10 @@ _REQUEUE_INVALID_EVENT_ID = "invalid event identifier"
 _REQUEUE_NOT_FOUND = "outbox event not found"
 _REQUEUE_NOT_REQUEUEABLE = "outbox event is not requeueable"
 _REQUEUE_CONFIG_UNAVAILABLE = "requeue configuration unavailable"
+_REQUEUE_INVALID_PREFIX = "invalid event type prefix"
+_REQUEUE_INVALID_CAUSE = "invalid cause: a bulk requeue takes 'outage' or 'authentication'"
+# OutboxMessage.event_type is a CharField(max_length=255).
+_MAX_EVENT_TYPE_PREFIX_LENGTH = 255
 
 
 def requeue_outbox_message(event_id: uuid.UUID) -> OutboxMessage:
@@ -961,3 +965,56 @@ def requeue_outbox_message(event_id: uuid.UUID) -> OutboxMessage:
             rejection_reason="",
         )
         return OutboxMessage.objects.get(pk=current.pk)
+
+
+def requeue_dead_letters(*, event_type_prefix=None, cause="outage") -> int:
+    """Put the dead_letter rows of one cause back in the queue -- all of
+    them, or only those whose event_type begins with `event_type_prefix`
+    -- and return how many (Phase 2 backlog E12; requirement R29: after a
+    long outage, exam results go back with one action, not one per
+    record).
+
+    `cause` is one of the two groups of linuxlab.sync.dead_letters whose
+    events are sound once the channel works again: "outage" (the default:
+    the retry budget ran out while Central was unreachable) or
+    "authentication" (the Node's credential was refused, and has been
+    fixed). An event Central permanently rejected -- invalid data, a
+    malformed request -- is never taken here: the same bytes would be
+    rejected again. It stays for requeue_outbox_message(), one event at a
+    time, after its cause is fixed.
+
+    A loop over requeue_outbox_message(), the sole requeue authority:
+    each row is reset in its own short transaction, by its event_id, with
+    exactly that function's checks and effects. A row another process
+    requeued in the meantime is skipped. Sends nothing.
+    """
+    from .dead_letters import BULK_REQUEUE_CATEGORIES
+
+    if not isinstance(cause, str) or cause not in BULK_REQUEUE_CATEGORIES:
+        raise OutboxRequeueError(_REQUEUE_INVALID_CAUSE)
+    if event_type_prefix is not None and (
+        not isinstance(event_type_prefix, str)
+        or not event_type_prefix
+        or len(event_type_prefix) > _MAX_EVENT_TYPE_PREFIX_LENGTH
+    ):
+        raise OutboxRequeueError(_REQUEUE_INVALID_PREFIX)
+    try:
+        load_sync_configuration(purpose="worker")
+    except SyncConfigurationError:
+        raise OutboxRequeueError(_REQUEUE_CONFIG_UNAVAILABLE) from None
+
+    rows = OutboxMessage.objects.filter(
+        state=OUTBOX_DEAD_LETTER, last_failure_category__in=BULK_REQUEUE_CATEGORIES[cause]
+    )
+    if event_type_prefix is not None:
+        rows = rows.filter(event_type__startswith=event_type_prefix)
+    requeued = 0
+    for event_id in list(rows.order_by("id").values_list("event_id", flat=True)):
+        try:
+            requeue_outbox_message(event_id)
+        except OutboxRequeueError as exc:
+            if str(exc) == _REQUEUE_NOT_REQUEUEABLE:
+                continue
+            raise
+        requeued += 1
+    return requeued

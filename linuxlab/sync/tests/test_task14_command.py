@@ -467,3 +467,4 @@ def test_existing_worker_forms_are_unaffected_by_the_requeue_action(settings):
         call_command("sync_events", "--once")
 
     assert flush.call_count == 1
+

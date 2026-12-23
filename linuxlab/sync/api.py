@@ -31,6 +31,7 @@ from .capabilities import can_receive_sync_events
 from .configuration import SyncConfigurationError, load_inbound_limits
 from .contracts import ACCEPTED, REJECTED, WireEventEnvelope
 from .ingestion import ingest_event
+from .registry import run_received_events_handlers
 
 _BEARER_PREFIX = "Bearer "
 _AUTH_FAILED_BODY = {"detail": "authentication failed"}
@@ -209,6 +210,10 @@ class SyncEventsView(View):
             trace.fallback_logger.error(
                 "SYNC_RECEIPT_TRACE_FAILED node_id=%s error=%s", node.node_id, type(exc).__name__
             )
+
+        if any(ack.status == ACCEPTED for ack in acks):
+            # What each module does with its own accepted events (E12).
+            run_received_events_handlers()
 
         return JsonResponse({"results": [_ack_to_dict(ack) for ack in acks]}, status=200)
 

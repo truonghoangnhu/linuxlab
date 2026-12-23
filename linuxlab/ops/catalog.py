@@ -123,17 +123,20 @@ _ENTRIES = (
     ErrorCode(
         "SYNC_DEAD_LETTER_TRANSIENT", "sync", WARNING, True, True, True,
         "A sync event used up its retry budget while Central was unreachable.",
-        "Khi Central gọi được lại: sync_events requeue --event-id <mã>, rồi sync_events --once.",
+        "Khi Central gọi được lại: sync_events requeue --event-id <mã> (hoặc requeue --all cho "
+        "mọi sự kiện ngừng gửi vì mất kết nối), rồi sync_events --once.",
     ),
     ErrorCode(
         "SYNC_DEAD_LETTER_AUTH", "sync", ERROR, False, True, True,
         "Central rejected the Node credential; the attempted events were dead-lettered.",
-        "Cấp lại hoặc xoay định danh Node (manage_sync_node), cập nhật node.env, rồi requeue.",
+        "Cấp lại hoặc xoay định danh Node (manage_sync_node), cập nhật node.env, rồi "
+        "sync_events requeue --all --cause authentication.",
     ),
     ErrorCode(
         "SYNC_DEAD_LETTER_REJECTED", "sync", ERROR, False, True, False,
         "Central permanently rejected a sync event or request.",
-        "Kiểm tra phiên bản Node/Central có khớp không; nếu khớp, mở hồ sơ bug.",
+        "Không requeue khi chưa rõ nguyên nhân. Kiểm tra phiên bản Node/Central có khớp không; "
+        "nếu khớp, mở hồ sơ bug. Sửa xong mới requeue từng sự kiện bằng --event-id.",
     ),
     # --- sync, Central side (ACK codes of linuxlab.sync.ingestion) --------
     ErrorCode(
