@@ -1,0 +1,30 @@
+# LinuxLab exam mode of one workstation (docs/operator/exam-mode-kiosk.md).
+# Copy, fill in, and give to: linuxlab-exam-mode install --config <file>
+# Nothing in this file is secret.
+
+[node]
+# The name of the Node's HTTPS site in its Caddyfile -- a name, not an
+# address -- and the one address it has on the classroom network.
+# node.example.invalid is a placeholder; it never resolves.
+name = node.example.invalid
+address = 192.0.2.10
+
+[workstation]
+# The label of THIS machine, the same one it is registered under on the
+# Node. Different on every machine.
+label = M01
+
+[exam-mode]
+# A browser of the Chromium family from a .deb package (not a snap), and
+# the directory it reads managed policies from.
+browser = /opt/google/chrome/chrome
+browser_policy_dir = /etc/opt/chrome/policies/managed
+# auto: the one display that is connected. Or a connector: HDMI-A-1
+display = auto
+# Exam mode ends by itself after the hours given at activation, at most:
+max_hours = 8
+# USB devices besides keyboards, mice and hubs, as vendor:product. A
+# device that stores data stays out even when it is named here.
+usb_allowed =
+# Only if the room keeps time from its own servers: their addresses.
+ntp_servers =

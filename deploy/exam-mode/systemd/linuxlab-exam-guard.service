@@ -1,0 +1,12 @@
+# Applies the rules of exam mode before the network and the kiosk start.
+
+[Unit]
+Description=LinuxLab exam mode: network, USB, display and remote-access rules
+Wants=network-pre.target
+Before=network-pre.target linuxlab-exam-kiosk.service
+After=systemd-udevd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/linuxlab-exam-mode apply

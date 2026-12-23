@@ -1,0 +1,17 @@
+# Ctrl+Alt+F8: asks for the exit code. There is no login here.
+
+[Unit]
+Description=LinuxLab exam mode: exit console
+After=linuxlab-exam-guard.service
+Conflicts=getty@tty8.service
+
+[Service]
+ExecStart=/usr/local/sbin/linuxlab-exam-mode console
+Restart=always
+RestartSec=1
+TTYPath=/dev/tty8
+TTYReset=yes
+TTYVHangup=yes
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=journal

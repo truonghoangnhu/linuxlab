@@ -1,0 +1,19 @@
+# LinuxLab exam mode. `systemctl isolate` stops every service that is not
+# wanted here: the desktop, its login screen, printing, remote access.
+
+[Unit]
+Description=LinuxLab exam mode
+Documentation=file:/etc/linuxlab-exam/exam-mode.conf
+Requires=basic.target
+# Wanted, not required: should the rules fail to apply, there is no kiosk,
+# but the exit console and the timer that ends exam mode are there.
+Wants=linuxlab-exam-guard.service
+Wants=linuxlab-exam-kiosk.service linuxlab-exam-console.service linuxlab-exam-keys.service
+Wants=linuxlab-exam-verify.timer dbus.service systemd-logind.service systemd-user-sessions.service
+Conflicts=rescue.service rescue.target display-manager.service
+Conflicts=ssh.socket ssh.service sshd.service xrdp.service xrdp-sesman.service
+Conflicts=gnome-remote-desktop.service x11vnc.service vncserver-x11-serviced.service
+Conflicts=teamviewerd.service anydesk.service rustdesk.service nxserver.service
+Conflicts=chrome-remote-desktop.service veyon.service cockpit.socket cockpit.service
+After=basic.target linuxlab-exam-guard.service
+AllowIsolate=yes

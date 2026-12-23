@@ -1,0 +1,47 @@
+# One browser, full screen, in a compositor that has nothing else in it.
+# The browser gets the workstation's credential from `prepare`, which
+# gives it only while every rule of exam mode holds.
+
+[Unit]
+Description=LinuxLab exam mode: kiosk browser
+Requires=linuxlab-exam-guard.service
+After=linuxlab-exam-guard.service systemd-user-sessions.service systemd-logind.service
+After=dbus.service network.target
+Conflicts=getty@tty7.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=linuxlab-kiosk
+PAMName=linuxlab-exam-kiosk
+WorkingDirectory=/var/lib/linuxlab-exam-kiosk
+Environment=HOME=/var/lib/linuxlab-exam-kiosk
+# The keys an exam needs and no others: xkb/symbols/linuxlab-exam.
+Environment=XKB_DEFAULT_RULES=linuxlab-exam
+# Only for a graphics card that needs it, for example WLR_RENDERER=pixman.
+EnvironmentFile=-/etc/linuxlab-exam/kiosk.env
+RuntimeDirectory=linuxlab-exam-kiosk
+RuntimeDirectoryMode=0750
+ExecStartPre=+/usr/local/sbin/linuxlab-exam-mode prepare
+# -s: Ctrl+Alt+F8 reaches the exit console, the only other terminal.
+ExecStart=/usr/bin/cage -s -- /bin/sh /run/linuxlab-exam-kiosk/browser
+# However the browser ends, it comes back at the check-in page.
+Restart=always
+RestartSec=2
+TimeoutStopSec=5
+TTYPath=/dev/tty7
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=no
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+UtmpIdentifier=tty7
+UtmpMode=user
+NoNewPrivileges=yes
+ProtectSystem=strict
+# Not ProtectHome=: that also hides /run/user, where the compositor puts
+# its socket.
+ReadWritePaths=/var/lib/linuxlab-exam-kiosk /run/user
+InaccessiblePaths=-/home -/root -/media -/mnt
+PrivateTmp=yes
