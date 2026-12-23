@@ -10,9 +10,11 @@ docs/development/EXAM_MODE_PROFILE.md.
 
 import configparser
 import datetime
+import grp
 import importlib.util
 import json
 import re
+import shutil
 import subprocess
 import types
 from pathlib import Path
@@ -35,6 +37,7 @@ label = m01
 [exam-mode]
 """
 HID, HUB, STORAGE, NETWORK = 0x03, 0x09, 0x08, 0x02
+real_rmtree = shutil.rmtree
 
 
 def load():
@@ -46,28 +49,109 @@ def load():
     return module
 
 
+class Interrupted(BaseException):
+    """The tool is killed, or the power goes, right before a command."""
+
+
 class Machine:
     """What the tool sees instead of a workstation: files in a directory,
-    and commands that are written down. `answers` maps the beginning of a
-    command line to (exit status, output)."""
+    and commands that are written down. What systemd, logind and the user
+    database would do is imitated as far as the tool looks at it. `answers`
+    maps the beginning of a command line to (exit status, output): such a
+    command says so and does nothing."""
+
+    EXAM = frozenset(
+        {
+            "linuxlab-exam.target",
+            "linuxlab-exam-guard.service",
+            "linuxlab-exam-kiosk.service",
+            "linuxlab-exam-console.service",
+            "linuxlab-exam-keys.service",
+            "linuxlab-exam-verify.timer",
+        }
+    )
 
     def __init__(self, root):
         self.root = root
         self.commands = []
         self.answers = {}
         self.real_run = None
+        self.active = {"graphical.target"}
+        self.absent = set()
+        self.oneshots = set()
+        self.outlives = False  # Processes of the kiosk outlive its unit,
+        self.stubborn = False  # and even being killed.
+        self.kiosk_processes = False
+        self.users = set()
+        self.firewall = False
+        self.now = 1000.0
+        self.interrupt_at = None
+
+    def systemctl(self, action, *arguments):
+        units = [argument for argument in arguments if not argument.startswith("-")]
+        if action == "is-active":
+            return (0 if units[0] in self.active else 3), ""
+        if action == "show" and "ActiveState" in arguments:
+            return 0, "active" if units[-1] in self.active else "inactive"
+        if action == "show" and "LoadState" in arguments:
+            kind = "oneshot" if units[-1] in self.oneshots else "simple"
+            state = "not-found" if units[-1] in self.absent else "loaded"
+            return 0, f"Type={kind}\nLoadState={state}\nCanStart=yes\n"
+        if action == "list-units" and not any("getty" in unit for unit in units):
+            shown = sorted(unit for unit in self.active if not unit.endswith(".target"))
+            return 0, "".join(f"{unit} loaded active running\n" for unit in shown)
+        if action == "isolate":
+            (target,) = units
+            self.active = set(self.EXAM) if target == "linuxlab-exam.target" else {target}
+            self.kiosk_processes = "linuxlab-exam-kiosk.service" in self.active or (
+                self.kiosk_processes and self.outlives
+            )
+        elif action == "start":
+            self.active |= set(units)
+        elif action == "stop":
+            self.active -= set(units)
+            if "linuxlab-exam-kiosk.service" in units:
+                self.kiosk_processes = self.outlives
+        elif action == "get-default":
+            link = self.root / "root/etc/systemd/system/default.target"
+            return 0, link.readlink().name if link.is_symlink() else "graphical.target"
+        return 0, ""
+
+    def act(self, command, stdin):
+        name, *arguments = map(str, command)
+        if name == "systemctl":
+            return self.systemctl(*arguments)
+        if name == "pgrep":
+            return (0 if self.kiosk_processes else 1), ""
+        if name == "pkill" and not self.stubborn:
+            self.kiosk_processes = False
+        if name == "nft":
+            if arguments[0] == "list":
+                return (0, "the table") if self.firewall else (1, "")
+            self.firewall = stdin.count("table inet linuxlab_exam {") > 1
+        if name == "useradd":
+            self.users.add(arguments[-1])
+        if name == "userdel":
+            self.users.discard(arguments[-1])
+        return 0, ""
+
+    def getpwnam(self, name):
+        if name not in self.users:
+            raise KeyError(name)
+        return types.SimpleNamespace(pw_uid=999, pw_gid=999)
+
+    def sleep(self, seconds):
+        self.now += seconds
 
     def run(self, *command, check=True, stdin=None):
         line = " ".join(str(part) for part in command)
         if command[0] == "openssl":
             return self.real_run(*command, check=check, stdin=stdin)
+        if self.interrupt_at == len(self.commands):
+            raise Interrupted(line)
         self.commands.append(line if stdin is None else f"{line} << {stdin}")
-        status, output = 0, ""
-        if line.startswith("systemctl is-active"):
-            status = 3
-        for beginning, answer in self.answers.items():
-            if line.startswith(beginning):
-                status, output = answer
+        answers = [answer for start, answer in self.answers.items() if line.startswith(start)]
+        status, output = answers[-1] if answers else self.act(command, stdin)
         if check and status:
             raise self.error(f"{command[0]} failed: {output}")
         return subprocess.CompletedProcess(command, status, output, "")
@@ -137,9 +221,10 @@ def machine(tool, tmp_path, monkeypatch):
     monkeypatch.setattr(tool.shutil, "which", lambda name: f"/usr/bin/{name}")
     monkeypatch.setattr(tool.os, "fchown", lambda *a: None)
     monkeypatch.setattr(tool.os, "chown", lambda *a: None)
-    monkeypatch.setattr(
-        tool.pwd, "getpwnam", lambda name: types.SimpleNamespace(pw_uid=999, pw_gid=999)
-    )
+    monkeypatch.setattr(tool.pwd, "getpwnam", machine.getpwnam)
+    monkeypatch.setattr(grp, "getgrnam", machine.getpwnam)
+    clock = types.SimpleNamespace(monotonic=lambda: machine.now, sleep=machine.sleep)
+    monkeypatch.setattr(tool, "time", clock)
     return machine
 
 
@@ -464,11 +549,10 @@ def ready(tool, machine, config, monkeypatch):
     machine.kept_out = machine.usb("1-3", NETWORK, authorized="0")
     machine.screen = machine.display("DP-1", "connected")
     machine.other_screen = machine.display("HDMI-A-1", "disconnected")
-    machine.answers["nft list"] = (0, "the table")
     machine.answers["systemctl is-enabled autovt"] = (1, "masked-runtime")
     machine.answers["systemctl is-enabled ctrl"] = (1, "masked-runtime")
-    machine.answers["systemctl is-active --quiet ssh.service"] = (0, "")
-    machine.answers["systemctl get-default"] = (0, "graphical.target")
+    machine.active.add("ssh.service")
+    machine.users.add("linuxlab-kiosk")
     return machine
 
 
@@ -501,7 +585,7 @@ def test_activation_writes_down_the_way_back_before_it_changes_anything(tool, re
             state = tool.load_state()
             assert state["session"] == SESSION
             assert state["default_target"] == "/lib/systemd/system/graphical.target"
-            assert state["remote_units"] == ["ssh.service"]
+            assert state["units"] == ["ssh.service"]
             assert state["display"] == "DP-1"
             # A power cut from here on leads back into exam mode.
             assert tool.os.readlink(tool.DEFAULT_TARGET).endswith("linuxlab-exam.target")
@@ -533,7 +617,6 @@ def test_exam_mode_always_has_an_end(tool, ready, config, hours):
 def active(tool, ready, config):
     tool.activate(config, SESSION, 2)
     tool.apply(config, tool.load_state())
-    ready.answers.pop("systemctl is-active --quiet ssh.service")
     ready.commands.clear()
     return ready
 
@@ -572,7 +655,7 @@ def test_deactivation_restores_what_was_there(tool, active):
     assert not tool.RUN.exists()
     assert any("delete table inet linuxlab_exam" in line for line in active.commands)
     assert "systemctl isolate --no-block graphical.target" in active.commands
-    assert "systemctl start --no-block ssh.service" in active.commands
+    assert "systemctl start ssh.service" in active.commands
 
 
 def test_a_deactivation_that_fails_is_finished_later_and_never_turned_around(
@@ -657,9 +740,9 @@ def test_the_browser_gets_the_credential_when_every_rule_holds(tool, active, con
 
 
 def test_a_remote_access_service_or_another_login_is_a_problem(tool, active, config):
-    active.answers["systemctl is-active --quiet xrdp.service"] = (0, "")
+    active.active.add("xrdp.service")
     assert "xrdp" in tool.remote_problem()
-    del active.answers["systemctl is-active --quiet xrdp.service"]
+    active.active.discard("xrdp.service")
     active.answers["loginctl list-sessions"] = (0, "9 1000 student - pts/0\n")
     active.answers["loginctl show-session 9"] = (0, "Class=user\nState=active\n")
     assert "student" in tool.remote_problem()
@@ -692,6 +775,376 @@ def test_the_units_do_nothing_on_a_machine_that_is_not_in_exam_mode(tool, ready,
         with pytest.raises(tool.ExamModeError, match="not active"):
             tool.run_for_a_unit(action, types.SimpleNamespace(device="1-1"))
     assert ready.commands == []
+
+
+# --- a way back that fails half-way ----------------------------------------------------------
+
+
+def assert_everyday_machine(tool, machine):
+    """Everything exam mode changed is as it was, and nothing is left of
+    the activation."""
+    assert "graphical.target" in machine.active
+    assert not machine.active & machine.EXAM
+    assert "ssh.service" in machine.active
+    assert not machine.kiosk_processes
+    assert not machine.firewall
+    assert machine.host.read_text() == "1"
+    assert (machine.stick / "authorized").read_text() == "1"
+    assert (machine.kept_out / "authorized").read_text().strip() == "0"
+    assert machine.other_screen.read_text() == "detect"
+    assert tool.SYSRQ.read_text() == "176"
+    assert active_default(tool) == "/lib/systemd/system/graphical.target"
+    for path in (tool.STATE, tool.RUN, tool.UDEV_RULES, tool.KIOSK_RUN / "pki"):
+        assert not path.exists(), path
+
+
+STAGES = {
+    "stopping the kiosk": "systemctl stop linuxlab-exam-kiosk.service",
+    "udev": "udevadm",
+    "masked units": "systemctl unmask",
+    "firewall": "nft -f",
+    "daemon-reload": "systemctl daemon-reload",
+    "the default target": "systemctl get-default",
+    "the normal target": "systemctl isolate --no-block graphical.target",
+    "remote access": "systemctl start",
+}
+
+
+@pytest.mark.parametrize("command", STAGES.values(), ids=STAGES.keys())
+def test_a_deactivation_that_fails_at_any_stage_is_finished_by_running_it_again(
+    tool, active, command
+):
+    active.answers[command] = (1, "Transport endpoint is not connected")
+    for _ in range(2):
+        with pytest.raises(tool.ExamModeError, match="Transport endpoint"):
+            tool.deactivate()
+        # What it takes to go back is still written down, and the timer
+        # goes on taking the rules away instead of putting them back.
+        assert tool.load_state()["units"] == ["ssh.service"]
+        assert tool.is_expired(tool.load_state())
+        assert active_default(tool) == "/lib/systemd/system/graphical.target"
+
+    del active.answers[command]
+    tool.deactivate()
+    assert_everyday_machine(tool, active)
+    tool.deactivate()
+    assert_everyday_machine(tool, active)
+
+
+@pytest.mark.parametrize("name", [".default.target.linuxlab", "sysrq", "saved.json", "state.json"])
+def test_a_file_that_cannot_be_changed_is_not_passed_over(tool, active, monkeypatch, name):
+    def refuse(method):
+        real = getattr(Path, method)
+
+        def refused(path, *args, **kwargs):
+            if path.name == name:
+                raise PermissionError(f"not permitted: {path}")
+            return real(path, *args, **kwargs)
+
+        return refused
+
+    with monkeypatch.context() as broken:
+        for method in ("write_text", "read_text", "unlink", "symlink_to"):
+            broken.setattr(Path, method, refuse(method))
+        broken.setattr(tool.shutil, "rmtree", refuse_tree(name))
+        with pytest.raises((tool.ExamModeError, OSError), match="not permitted"):
+            tool.deactivate()
+    assert tool.STATE.exists()
+
+    tool.deactivate()
+    assert_everyday_machine(tool, active)
+
+
+def refuse_tree(name):
+    def rmtree(path, ignore_errors=False):
+        if any(inside.name == name for inside in Path(path).rglob("*")):
+            if ignore_errors:
+                return
+            raise PermissionError(f"not permitted: {path}")
+        real_rmtree(path, ignore_errors=ignore_errors)
+
+    return rmtree
+
+
+@pytest.mark.parametrize("restarted", [False, True], ids=["killed", "power cut"])
+def test_a_deactivation_interrupted_at_any_command_is_finished_by_running_it_again(
+    tool, ready, config, restarted
+):
+    """At every single command, one after the other: after being killed
+    there the next run finishes it, and after a power cut the machine
+    starts normally or back into the exam, and the next run finishes it."""
+    at, finished = 0, False
+    while not finished:
+        ready.active = {"graphical.target", "ssh.service"}
+        ready.screen.write_text("connected")
+        ready.other_screen.write_text("disconnected")
+        tool.activate(config, SESSION, 2)
+        tool.apply(config, tool.load_state())
+        (tool.KIOSK_RUN / "pki").mkdir(parents=True)
+        ready.commands.clear()
+        ready.interrupt_at = at
+        try:
+            tool.deactivate()
+            finished = True
+        except Interrupted:
+            pass
+        ready.interrupt_at = None
+        if restarted and not finished:
+            switch_off_and_on(tool, ready)
+        assert finished or tool.load_state() is not None, ready.commands
+        tool.deactivate()
+        assert_everyday_machine(tool, ready)
+        at += 1
+    assert at > 10
+
+
+def switch_off_and_on(tool, machine):
+    """/run is empty, the kernel starts from its defaults, and systemd
+    from the default target."""
+    for path in (tool.RUN, tool.KIOSK_RUN):
+        real_rmtree(path, ignore_errors=True)
+    tool.UDEV_RULES.unlink(missing_ok=True)
+    tool.SYSRQ.write_text("176")
+    machine.host.write_text("1")
+    (machine.stick / "authorized").write_text("1")
+    machine.other_screen.write_text("detect")
+    machine.firewall = machine.kiosk_processes = False
+    machine.systemctl("isolate", active_default(tool).rsplit("/", 1)[1])
+    if "graphical.target" in machine.active:
+        machine.active.add("ssh.service")
+
+
+def test_a_stage_begins_only_when_the_one_before_is_done(tool, active):
+    """The normal target ends the timer that tries again, and a service
+    that ran before may open the machine to others."""
+    active.answers["nft -f"] = (1, "busy")
+    with pytest.raises(tool.ExamModeError, match="busy"):
+        tool.deactivate()
+    assert not any("isolate" in line for line in active.commands)
+
+    active.answers = {"systemctl isolate --no-block graphical.target": (1, "refused")}
+    with pytest.raises(tool.ExamModeError, match="refused"):
+        tool.deactivate()
+    assert "systemctl start ssh.service" not in active.commands
+
+
+def test_a_unit_of_exam_mode_that_keeps_running_is_noticed(tool, active):
+    active.answers["systemctl isolate --no-block graphical.target"] = (0, "")
+    active.active.add("graphical.target")
+    with pytest.raises(tool.ExamModeError, match="still running: .*linuxlab-exam-guard.service"):
+        tool.deactivate()
+    assert tool.STATE.exists()
+
+
+def test_a_service_that_starts_and_does_not_run_is_noticed(tool, active):
+    active.answers["systemctl start"] = (0, "")
+    with pytest.raises(tool.ExamModeError, match="ssh.service: .*does not run"):
+        tool.deactivate()
+    assert tool.STATE.exists()
+
+
+def test_the_record_goes_only_after_what_belongs_to_this_start(tool, active, monkeypatch):
+    """The other way round the next activation would take the old
+    saved.json for its own."""
+    with monkeypatch.context() as broken:
+        broken.setattr(tool.shutil, "rmtree", refuse_tree("saved.json"))
+        with pytest.raises(tool.ExamModeError, match="not permitted"):
+            tool.deactivate()
+    assert tool.STATE.exists()
+    with monkeypatch.context() as broken:
+        broken.setattr(tool.shutil, "rmtree", lambda path, **kwargs: None)
+        with pytest.raises(tool.ExamModeError, match="still there"):
+            tool.deactivate()
+    tool.deactivate()
+    assert_everyday_machine(tool, active)
+
+
+def test_nothing_new_starts_before_exam_mode_has_ended_completely(
+    tool, active, config, capsys
+):
+    active.answers["systemctl daemon-reload"] = (1, "busy")
+    with pytest.raises(tool.ExamModeError):
+        tool.deactivate()
+    with pytest.raises(tool.ExamModeError, match="did not end completely"):
+        tool.activate(config, SESSION, 2)
+    assert tool.print_status() == 1
+    assert "did not end completely" in capsys.readouterr().out
+
+
+def test_a_machine_without_exam_mode_is_not_sent_to_another_target(tool, ready):
+    ready.active = {"multi-user.target"}
+    tool.deactivate()
+    assert ready.active == {"multi-user.target"}
+
+
+def test_the_way_back_is_forgotten_only_when_the_normal_target_is_really_there(tool, active):
+    """`systemctl isolate --no-block` says yes to a job, not to its end."""
+    active.answers["systemctl isolate --no-block graphical.target"] = (0, "")
+    with pytest.raises(tool.ExamModeError, match="graphical.target"):
+        tool.deactivate()
+    assert tool.STATE.exists()
+    assert tool.SAVED.exists()
+
+    del active.answers["systemctl isolate --no-block graphical.target"]
+    tool.deactivate()
+    assert_everyday_machine(tool, active)
+
+
+def test_a_record_that_makes_no_sense_does_not_lock_the_machine_for_good(tool, active):
+    tool.STATE.write_text("{")
+    tool.deactivate()
+    # The distribution's own default, and what this start remembers.
+    assert not tool.DEFAULT_TARGET.is_symlink()
+    assert "graphical.target" in active.active
+    assert not active.active & active.EXAM
+    assert not active.firewall
+    assert active.host.read_text() == "1"
+    assert not tool.STATE.exists()
+
+
+def test_the_units_that_must_not_be_left_are_those_of_the_profile(tool):
+    units = {path.name for path in (PROFILE / "systemd").iterdir()}
+    assert set(tool.EXAM_UNITS) == units - {tool.VERIFY_UNIT} == Machine.EXAM
+
+
+def test_the_timer_finishes_a_deactivation_that_failed_after_the_rules_were_lifted(
+    tool, active, config
+):
+    active.answers["systemctl daemon-reload"] = (1, "busy")
+    with pytest.raises(tool.ExamModeError):
+        tool.deactivate()
+    with pytest.raises(tool.ExamModeError):
+        tool.verify_active(config)
+    del active.answers["systemctl daemon-reload"]
+    tool.verify_active(config)
+    assert_everyday_machine(tool, active)
+
+
+def test_a_workstation_that_is_back_to_normal_is_not_isolated_again(tool, active):
+    """Only a remote access service is missing: running it again must not
+    stop what somebody started on the desktop since."""
+    active.answers["systemctl start"] = (1, "failed")
+    with pytest.raises(tool.ExamModeError, match="ssh.service"):
+        tool.deactivate()
+    active.answers.clear()
+    active.active.add("started-by-hand.service")
+    tool.deactivate()
+    assert_everyday_machine(tool, active)
+    assert "started-by-hand.service" in active.active
+
+
+def test_what_ran_beside_the_normal_target_runs_again(tool, ready, config):
+    """Started by hand or by a device: the normal target does not bring
+    it. A login's own units and jobs that were done are not started."""
+    others = {"started-by-hand.service", "systemd-rfkill.socket"}
+    not_ours_to_start = {"user@1000.service", "getty@tty1.service", "done-once.service"}
+    ready.active |= others | not_ours_to_start
+    ready.oneshots.add("done-once.service")
+    tool.activate(config, SESSION, 2)
+    tool.apply(config, tool.load_state())
+    assert not ready.active & others
+
+    tool.deactivate()
+
+    assert_everyday_machine(tool, ready)
+    assert others <= ready.active
+    assert not ready.active & not_ours_to_start
+
+
+def test_a_remote_access_service_removed_meanwhile_does_not_keep_exam_mode_on(tool, active):
+    active.absent.add("ssh.service")
+    active.answers["systemctl start"] = (5, "Unit ssh.service not found")
+    tool.deactivate()
+    assert tool.load_state() is None
+
+
+# --- a kiosk that does not stop -------------------------------------------------------------
+
+
+def test_a_kiosk_that_cannot_be_stopped_keeps_the_rules_and_loses_its_credential(tool, active):
+    (tool.KIOSK_RUN / "pki").mkdir(parents=True)
+    active.answers["systemctl stop linuxlab-exam-kiosk.service"] = (1, "Failed to stop")
+
+    with pytest.raises(tool.ExamModeError, match="Failed to stop"):
+        tool.deactivate()
+
+    assert not (tool.KIOSK_RUN / "pki").exists()
+    # An open browser on an open machine would be worse than a closed one.
+    assert active.firewall
+    assert active.host.read_text() == "0"
+    assert tool.load_state()["session"] == SESSION
+    # But a restart gets out of it.
+    assert active_default(tool) == "/lib/systemd/system/graphical.target"
+
+    active.answers.clear()
+    tool.deactivate()
+    assert_everyday_machine(tool, active)
+
+
+def test_a_stop_that_only_says_it_worked_is_not_believed(tool, active):
+    active.answers["systemctl stop linuxlab-exam-kiosk.service"] = (0, "")
+    with pytest.raises(tool.ExamModeError, match="kiosk"):
+        tool.deactivate()
+    assert active.firewall
+    assert tool.STATE.exists()
+
+
+def test_what_the_kiosk_leaves_running_is_ended_before_the_rules_are_lifted(tool, active):
+    active.outlives = active.stubborn = True
+    with pytest.raises(tool.ExamModeError, match="process"):
+        tool.deactivate()
+    assert active.firewall
+    assert tool.STATE.exists()
+
+    active.stubborn = False
+    active.active.add(tool.KIOSK_UNIT)
+    active.commands.clear()
+    tool.deactivate()
+    assert_everyday_machine(tool, active)
+    ended = active.commands.index("pkill -KILL -u linuxlab-kiosk")
+    lifted = next(n for n, line in enumerate(active.commands) if line.startswith("nft -f"))
+    assert ended < lifted
+
+
+def test_a_credential_that_cannot_be_taken_away_is_not_passed_over(tool, active, monkeypatch):
+    (tool.KIOSK_RUN / "pki").mkdir(parents=True)
+    (tool.KIOSK_RUN / "pki" / "key4.db").write_text("key")
+    with monkeypatch.context() as broken:
+        broken.setattr(tool.shutil, "rmtree", refuse_tree("key4.db"))
+        with pytest.raises(tool.ExamModeError, match="not permitted"):
+            tool.deactivate()
+    assert active.firewall
+    tool.deactivate()
+    assert_everyday_machine(tool, active)
+
+
+def test_a_held_kiosk_that_does_not_stop_is_reported(tool, active, config, key):
+    active.answers["nft list"] = (1, "")
+    active.answers["systemctl stop linuxlab-exam-kiosk.service"] = (1, "Failed to stop")
+    with pytest.raises(tool.ExamModeError, match="Failed to stop"):
+        tool.verify_active(config)
+
+
+def test_a_service_manager_that_does_not_answer_is_not_a_service_that_is_off(tool, active):
+    active.answers["systemctl is-active"] = (1, "Failed to connect to bus")
+    with pytest.raises(tool.ExamModeError, match="connect to bus"):
+        tool.remote_problem()
+    active.answers.clear()
+    active.answers["loginctl list-sessions"] = (1, "Failed to connect to bus")
+    with pytest.raises(tool.ExamModeError, match="connect to bus"):
+        tool.remote_problem()
+
+
+def test_an_activation_and_its_undoing_that_both_fail_are_both_reported(tool, ready, config):
+    ready.answers["systemctl isolate --no-block linuxlab-exam.target"] = (1, "no such unit")
+    ready.answers["udevadm"] = (1, "udev is broken")
+    with pytest.raises(tool.ExamModeError) as failure:
+        tool.activate(config, SESSION, 2)
+    assert "no such unit" in str(failure.value)
+    assert "udev is broken" in str(failure.value)
+    ready.answers.clear()
+    tool.deactivate()
+    assert tool.load_state() is None
 
 
 # --- the exit code --------------------------------------------------------------------------
@@ -743,6 +1196,253 @@ def test_installing_twice_is_installing_once_and_uninstalling_leaves_nothing(
 
     tool.uninstall()
     assert _snapshot(root) == before
+
+
+@pytest.fixture
+def setup(tool, machine, tmp_path):
+    """What `install` is given, and the machine before it."""
+    root = tmp_path / "root"
+    policies = root / "etc/opt/chrome/policies/managed"
+    (tmp_path / "conf").write_text(f"{CONFIG}browser_policy_dir = {policies}\n")
+    certificate = tmp_path / "root.crt"
+    certificate.write_bytes(_certificate("x", ec.generate_private_key(ec.SECP256R1())))
+
+    def install():
+        tool.install(tmp_path / "conf", certificate, "phong-may-2026")
+
+    return types.SimpleNamespace(root=root, install=install)
+
+
+def _everything(root):
+    """Files with their content and mode, links and directories."""
+    found = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            found[path] = path.readlink()
+        elif path.is_file():
+            found[path] = (path.stat().st_mode, path.read_bytes())
+        else:
+            found[path] = path.stat().st_mode
+    return found
+
+
+def _administrators_files(tool):
+    """Things of the administrator beside the profile's, with names as
+    close to it as can be."""
+    for path in (
+        tool.UNITS / "linuxlab-exam-room-monitor.service",
+        tool.UNITS / "linuxlab-exam-kiosk.service.d" / "override.conf",
+        tool.UNITS / "linuxlab-exam.target.d" / "override.conf",
+        tool.ETC / "notes.txt",
+        tool.ETC / "credential" / "other.key",
+        tool.VAR / "inventory.csv",
+        tool.XKB / "symbols" / "linuxlab-exam-room",
+        tool.PAM.with_name("linuxlab-exam-kiosk2"),
+    ):
+        tool.write_file(path, f"the administrator's {path.name}", 0o640)
+    (tool.UNITS / "linuxlab-exam-seat.service").symlink_to("/dev/null")
+    (tool.XKB / "empty").mkdir()
+
+
+def test_uninstalling_leaves_what_the_administrator_had_before(tool, machine, setup):
+    _administrators_files(tool)
+    before = _everything(setup.root)
+
+    setup.install()
+    tool.uninstall()
+
+    assert _everything(setup.root) == before
+    assert machine.users == set()
+
+
+def test_uninstalling_leaves_what_the_administrator_added_afterwards(tool, machine, setup):
+    def files():
+        return {path: kept for path, kept in _everything(setup.root).items() if not path.is_dir()}
+
+    before = files()
+    setup.install()
+    installed = files()
+    _administrators_files(tool)
+    added = {path: kept for path, kept in files().items() if path not in installed}
+    assert len(added) == 9
+
+    tool.uninstall()
+
+    assert files() == {**before, **added}
+
+
+def test_a_changed_file_of_the_profile_is_the_administrators_now(tool, machine, setup, capsys):
+    setup.install()
+    changed = tool.UNITS / "linuxlab-exam-keys.service"
+    changed.write_text("rewritten by hand")
+
+    with pytest.raises(tool.ExamModeError, match="linuxlab-exam-keys.service"):
+        setup.install()
+    assert changed.read_text() == "rewritten by hand"
+
+    tool.uninstall()
+    assert changed.read_text() == "rewritten by hand"
+    assert str(changed) in capsys.readouterr().out
+    assert not (tool.UNITS / "linuxlab-exam.target").exists()
+
+
+CONFLICTS = {
+    "a unit": lambda tool: tool.UNITS / "linuxlab-exam.target",
+    "a masked unit": lambda tool: tool.UNITS / "linuxlab-exam-guard.service",
+    "a dangling link": lambda tool: tool.UNITS / "linuxlab-exam-keys.service",
+    "the program": lambda tool: tool.PROGRAM,
+    "a drop-in": lambda tool: tool.DROP_IN,
+    "a login stack": lambda tool: tool.PAM,
+    "a keyboard map": lambda tool: tool.XKB / "symbols/linuxlab-exam",
+    "a configuration": lambda tool: tool.CONFIG,
+    "a key": lambda tool: tool.KEY,
+    "a home": lambda tool: tool.KIOSK_HOME / "file",
+}
+
+
+@pytest.mark.parametrize("name", CONFLICTS)
+def test_installing_over_something_that_is_not_the_profiles_changes_nothing(
+    tool, machine, setup, name
+):
+    path = CONFLICTS[name](tool)
+    if name in ("a masked unit", "a dangling link"):
+        path.symlink_to("/dev/null" if name == "a masked unit" else "/nowhere")
+    else:
+        tool.write_file(path, "the administrator's")
+    before = _everything(setup.root)
+
+    with pytest.raises(tool.ExamModeError, match="nothing was changed") as refusal:
+        setup.install()
+
+    assert str(tool.KIOSK_HOME if name == "a home" else path) in str(refusal.value)
+    assert _everything(setup.root) == before
+    assert machine.users == set()
+
+
+def test_an_account_of_that_name_is_neither_used_nor_removed(tool, machine, setup):
+    machine.users.add("linuxlab-kiosk")
+    before = _everything(setup.root)
+    with pytest.raises(tool.ExamModeError, match="linuxlab-kiosk"):
+        setup.install()
+    with pytest.raises(tool.ExamModeError, match="not installed"):
+        tool.install_certificate(setup.root)
+    tool.uninstall()
+    assert _everything(setup.root) == before
+    assert machine.users == {"linuxlab-kiosk"}
+
+
+def test_an_installation_without_a_record_is_named_and_left_alone(
+    tool, machine, setup, capsys
+):
+    setup.install()
+    tool.MANIFEST.unlink()
+    before = _everything(setup.root)
+    tool.uninstall()
+    said = capsys.readouterr().out
+    for path in (*tool.installed_files(), tool.DROP_IN, tool.CONFIG, tool.KIOSK_HOME):
+        assert str(path) in said or path == tool.VAR / "udev.rules"
+    assert _everything(setup.root) == before
+
+
+def test_an_exit_code_that_is_too_short_changes_nothing(tool, machine, setup, tmp_path):
+    before = _everything(setup.root)
+    with pytest.raises(tool.ExamModeError, match="exit code"):
+        tool.install(tmp_path / "conf", tmp_path / "root.crt", "short")
+    assert _everything(setup.root) == before
+
+
+def test_uninstalling_again_and_again_is_uninstalling_once(tool, machine, setup):
+    before = _everything(setup.root)
+    setup.install()
+    for _ in range(3):
+        tool.uninstall()
+        assert _everything(setup.root) == before
+
+
+@pytest.mark.parametrize("command", ["userdel", "systemctl daemon-reload"])
+def test_an_uninstall_that_fails_can_be_run_again(tool, machine, setup, command):
+    before = _everything(setup.root)
+    setup.install()
+    machine.answers[command] = (8, "user is currently used by process 1")
+    with pytest.raises(tool.ExamModeError, match="currently used"):
+        tool.uninstall()
+    assert tool.PROGRAM.exists()  # It is needed for the next try.
+
+    machine.answers.clear()
+    tool.uninstall()
+    assert _everything(setup.root) == before
+    assert machine.users == set()
+
+
+def test_an_interrupted_install_or_uninstall_can_be_finished_either_way(tool, machine, setup):
+    before = _everything(setup.root)
+    commands = ("useradd", "systemctl daemon-reload", "userdel")
+    for change in (setup.install, tool.uninstall):
+        for at in range(8):
+            machine.interrupt_at = len(machine.commands) + at
+            try:
+                change()
+            except Interrupted as stopped:
+                assert str(stopped).startswith((*commands, "systemctl", "openssl"))
+            machine.interrupt_at = None
+            setup.install()
+            tool.uninstall()
+            assert _everything(setup.root) == before
+            assert machine.users == set()
+
+
+def test_an_interrupted_update_can_be_finished(tool, machine, setup, tmp_path, monkeypatch):
+    before = _everything(setup.root)
+    setup.install()
+    conf = tmp_path / "conf"
+    conf.write_text(conf.read_text().replace("policies/managed", "policies/other"))
+    write_file = tool.write_file
+
+    def interrupted(path, *args, **kwargs):
+        if path == tool.DROP_IN:
+            raise Interrupted
+        write_file(path, *args, **kwargs)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(tool, "write_file", interrupted)
+        with pytest.raises(Interrupted):
+            setup.install()
+    # Still the earlier content, and still the profile's own.
+    setup.install()
+    assert "policies/other" in tool.DROP_IN.read_text()
+    tool.uninstall()
+    assert _everything(setup.root) == before
+
+
+def test_a_machine_whose_exam_mode_is_not_recorded_is_not_uninstalled(tool, machine, setup):
+    """Without the units a default target that names one of them would not
+    start at all."""
+    setup.install()
+    tool.DEFAULT_TARGET.symlink_to(tool.UNITS / tool.TARGET)
+    with pytest.raises(tool.ExamModeError, match="deactivate"):
+        tool.uninstall()
+    tool.deactivate()
+    tool.uninstall()
+    assert not tool.DEFAULT_TARGET.is_symlink()
+
+
+def test_the_precheck_refuses_what_exam_mode_would_overwrite(tool, machine, config, monkeypatch):
+    monkeypatch.setattr(tool, "node_problem", lambda config, session: "")
+    assert "already" not in "\n".join(tool.precheck(config, SESSION))
+    machine.firewall = True
+    tool.DEFAULT_TARGET.write_text("not a link")
+    problems = "\n".join(tool.precheck(config, SESSION))
+    assert "table inet linuxlab_exam" in problems
+    assert str(tool.DEFAULT_TARGET) in problems
+
+
+def test_a_terminal_masked_by_the_administrator_stays_masked(tool, ready, config):
+    tool.RUNTIME_MASKS.mkdir(parents=True, exist_ok=True)
+    (tool.RUNTIME_MASKS / "ctrl-alt-del.target").symlink_to("/dev/null")
+    tool.activate(config, SESSION, 2)
+    tool.apply(config, tool.load_state())
+    tool.deactivate()
+    assert "systemctl unmask --runtime autovt@.service" in ready.commands
 
 
 def test_a_workstation_in_exam_mode_is_neither_reinstalled_nor_uninstalled(tool, active, tmp_path):

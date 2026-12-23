@@ -20,7 +20,8 @@ systemd units and udev rules beside this file.
 
 Every change to the running system is either kept under /run, so that a
 reboot forgets it, or written to the state file first, so that
-deactivate can undo it. Exam mode ends by itself at a set time: a machine
+deactivate can undo it. That record goes away last, once the machine is
+seen to be back to normal. Exam mode ends by itself at a set time: a machine
 is never locked for good. docs/operator/exam-mode-kiosk.md is the
 operator's guide; the limits of all this are stated there.
 """
@@ -29,8 +30,10 @@ import argparse
 import configparser
 import contextlib
 import datetime
+import errno
 import fcntl
 import getpass
+import grp
 import hashlib
 import hmac
 import http.client
@@ -64,6 +67,7 @@ CERTIFICATE = ETC / "credential" / "workstation.crt"
 VAR = Path("/var/lib/linuxlab-exam")
 STATE = VAR / "state.json"
 POLICY = VAR / "policy" / "linuxlab-exam.json"
+MANIFEST = VAR / "installed.json"
 KIOSK_USER = "linuxlab-kiosk"
 KIOSK_HOME = Path("/var/lib/linuxlab-exam-kiosk")
 RUN = Path("/run/linuxlab-exam")
@@ -78,6 +82,7 @@ XKB = Path("/etc/xkb")
 XKB_FILES = ("rules/linuxlab-exam", "symbols/linuxlab-exam")
 UDEV_RULES = Path("/run/udev/rules.d/70-linuxlab-exam.rules")
 DEFAULT_TARGET = UNITS / "default.target"
+RUNTIME_MASKS = Path("/run/systemd/system")
 USB = Path("/sys/bus/usb/devices")
 DRM = Path("/sys/class/drm")
 SYSRQ = Path("/proc/sys/kernel/sysrq")
@@ -88,7 +93,20 @@ LOCK = Path("/run/linuxlab-exam.lock")
 TARGET = "linuxlab-exam.target"
 KIOSK_UNIT = "linuxlab-exam-kiosk.service"
 VERIFY_UNIT = "linuxlab-exam-verify.service"
+# What runs while exam mode is on, and must not afterwards.
+EXAM_UNITS = (
+    KIOSK_UNIT,
+    "linuxlab-exam-guard.service",
+    "linuxlab-exam-console.service",
+    "linuxlab-exam-keys.service",
+    "linuxlab-exam-verify.timer",
+    TARGET,
+)
 TABLE = "linuxlab_exam"
+
+# How long, in seconds, the way back waits before it says that it failed.
+KIOSK_PATIENCE = 15
+TARGET_PATIENCE = 300
 
 # Started from a keyboard or by logind when nothing should be: masked
 # under /run while exam mode is active.
@@ -125,7 +143,10 @@ NETWORK_UNITS = (
     "chrony.service",
 )
 
-PROGRAMS = ("cage", "chvt", "nft", "openssl", "certutil", "pk12util", "systemctl", "udevadm", "loginctl")
+PROGRAMS = (
+    "cage", "chvt", "nft", "openssl", "certutil", "pk12util", "pgrep", "pkill", "systemctl",
+    "udevadm", "loginctl",
+)  # fmt: skip
 
 _HID, _HUB, _STORAGE = 0x03, 0x09, 0x08
 
@@ -182,6 +203,54 @@ def read_json(path):
         return None
     except (OSError, ValueError) as exc:
         raise ExamModeError(f"cannot read {path}: {exc}") from exc
+
+
+def remove(path):
+    """A file, a link or a directory with all that is in it -- or an
+    error: what was to go must not stay unnoticed."""
+    try:
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    except FileNotFoundError:
+        pass  # Gone already, or systemd was faster.
+    if os.path.lexists(path):
+        raise ExamModeError(f"{path} is still there")
+
+
+def wait_until_clear(problem, seconds):
+    """Ask `problem` until it returns "" or the time is over; returns what
+    it said last."""
+    ends = time.monotonic() + seconds
+    while True:
+        try:
+            left = problem()
+        except (ExamModeError, OSError) as exc:
+            left = str(exc)
+        if not left or time.monotonic() >= ends:
+            return left
+        time.sleep(1)
+
+
+class Steps:
+    """Steps that are all tried, whichever fails, and then answered for
+    together."""
+
+    def __init__(self, failure):
+        self.failure = failure
+        self.failed = []
+
+    def take(self, name, action, *arguments):
+        try:
+            action(*arguments)
+        except (ExamModeError, OSError) as exc:
+            self.failed.append(f"{name}: {exc}")
+
+    def check(self):
+        """Nothing after this happens unless everything before it did."""
+        if self.failed:
+            raise ExamModeError(f"{self.failure}:\n  - " + "\n  - ".join(self.failed))
 
 
 # --- configuration --------------------------------------------------------------------------
@@ -459,13 +528,18 @@ def display_problem(chosen):
 
 
 def is_active(unit):
-    return run("systemctl", "is-active", "--quiet", unit, check=False).returncode == 0
+    """Only what systemd really said counts as an answer: a question that
+    failed is not a service that is off."""
+    asked = run("systemctl", "is-active", "--quiet", unit, check=False)
+    if asked.returncode not in (0, 3, 4):  # Active, not active, no such unit.
+        raise ExamModeError(f"systemctl failed: {(asked.stderr or asked.stdout).strip()[:500]}")
+    return asked.returncode == 0
 
 
-def other_sessions():
+def other_sessions(*, check=True):
     """[(id, user)] of login sessions of people, other than the kiosk's."""
     found = []
-    for line in run("loginctl", "list-sessions", "--no-legend", check=False).stdout.splitlines():
+    for line in run("loginctl", "list-sessions", "--no-legend", check=check).stdout.splitlines():
         fields = line.split()
         if len(fields) >= 3 and fields[2] != KIOSK_USER:
             shown = run(
@@ -720,6 +794,12 @@ def precheck(config, session, *, close_sessions=False):
         problems.append(f"no display is connected to {config.display}")
     if len(connected) != 1:
         problems.append(f"exactly one display must be connected, found: {', '.join(connected) or 'none'}")
+    if not run("nft", "list", "table", "inet", TABLE, check=False).returncode:
+        problems.append(
+            f"there is a firewall table inet {TABLE} already: exam mode would take its place"
+        )
+    if DEFAULT_TARGET.exists() and not DEFAULT_TARGET.is_symlink():
+        problems.append(f"{DEFAULT_TARGET} is not a link: exam mode could not put it back")
     if not close_sessions:
         people = sorted({user for _, user in other_sessions()})
         if people:
@@ -733,7 +813,10 @@ def precheck(config, session, *, close_sessions=False):
 
 
 def activate(config, session, hours, *, close_sessions=False):
-    if load_state() is not None:
+    state = load_state()
+    if state is not None and state.get("ending"):
+        raise ExamModeError("exam mode did not end completely: run 'deactivate' first")
+    if state is not None:
         raise ExamModeError("exam mode is active already: see 'status'")
     if not 1 <= hours <= config.max_hours:
         raise ExamModeError(f"--hours must be from 1 to {config.max_hours}")
@@ -752,7 +835,7 @@ def activate(config, session, hours, *, close_sessions=False):
             "expires_at": (now + datetime.timedelta(hours=hours)).isoformat(),
             "display": connected_displays()[0],
             "default_target": os.readlink(DEFAULT_TARGET) if DEFAULT_TARGET.is_symlink() else None,
-            "remote_units": [unit for unit in REMOTE_UNITS if is_active(unit)],
+            "units": running_units(),
         }
     )
     try:
@@ -760,8 +843,11 @@ def activate(config, session, hours, *, close_sessions=False):
         run("systemctl", "daemon-reload")
         # Not waited for: this very terminal may be part of what ends.
         run("systemctl", "isolate", "--no-block", TARGET)
-    except (ExamModeError, OSError):
-        deactivate()
+    except (ExamModeError, OSError) as exc:
+        try:
+            deactivate()
+        except ExamModeError as left:
+            raise ExamModeError(f"{exc}\n{left}") from exc
         raise
 
 
@@ -790,6 +876,7 @@ def remember_once():
         "sysrq": SYSRQ.read_text().strip(),
         "usb_hosts": {str(path): path.read_text().strip() for path in usb_hosts()},
         "usb_kept_out": kept_out,
+        "masked": [unit for unit in MASKED if not os.path.lexists(RUNTIME_MASKS / unit)],
     }
     write_file(SAVED, json.dumps(saved), 0o600)
 
@@ -814,7 +901,9 @@ def apply(config, state):
     for unit in REMOTE_UNITS:
         if is_active(unit):
             run("systemctl", "stop", unit)
-    for session, _ in other_sessions():
+    # At power-on logind may not answer yet; and who is still there after
+    # this is found by every check.
+    for session, _ in other_sessions(check=False):
         run("loginctl", "terminate-session", session, check=False)
     # Last: right after power-on the graphics driver may not be there yet,
     # and then the timer comes back to this.
@@ -857,8 +946,10 @@ def enforce(config, state):
     problems = state_problems(config, state)
     if problems:
         print(f"exam mode: {problems}; applying the rules again", flush=True)
-        with contextlib.suppress(ExamModeError, OSError):
+        try:
             apply(config, state)
+        except (ExamModeError, OSError) as exc:
+            print(f"exam mode: {exc}", flush=True)
         problems = state_problems(config, state)
     return problems
 
@@ -871,21 +962,29 @@ def verify_active(config):
         return
     if is_expired(state):
         print("exam mode: its time is over", flush=True)
-        deactivate()
+        try:
+            deactivate()
+        except ExamModeError as exc:
+            hold({"end of exam mode": exc, "if this stays": "switch the machine off and on"})
+            raise
         return
     problems = enforce(config, state)
     if problems:
-        run("systemctl", "stop", KIOSK_UNIT, check=False)
+        for name, action in (("kiosk", stop_kiosk), ("credential in use", withdraw_credential)):
+            try:
+                action()
+            except (ExamModeError, OSError) as exc:
+                problems[name] = str(exc)
         hold(problems)
         raise ExamModeError(f"the kiosk is held: {problems}")
     if not is_active(TARGET):
         # A service it conflicts with was started, and is stopped by this.
-        run("systemctl", "start", "--no-block", TARGET, check=False)
+        run("systemctl", "start", "--no-block", TARGET)
     if not is_active(KIOSK_UNIT):
-        run("systemctl", "start", "--no-block", KIOSK_UNIT, check=False)
+        run("systemctl", "start", "--no-block", KIOSK_UNIT)
     elif not browser_runs(config) and kiosk_age() > 60:
         print("exam mode: the kiosk shows no browser; starting it again", flush=True)
-        run("systemctl", "restart", "--no-block", KIOSK_UNIT, check=False)
+        run("systemctl", "restart", "--no-block", KIOSK_UNIT)
 
 
 def browser_runs(config):
@@ -930,7 +1029,7 @@ def prepare(config, state):
     account = pwd.getpwnam(KIOSK_USER)
     owner = (account.pw_uid, account.pw_gid)
     store = KIOSK_RUN / "pki" / "nssdb"
-    shutil.rmtree(KIOSK_RUN / "pki", ignore_errors=True)
+    remove(KIOSK_RUN / "pki")
     store.mkdir(parents=True, mode=0o700)
     database = f"sql:{store}"
     run("certutil", "-N", "-d", database, "--empty-password")
@@ -947,10 +1046,7 @@ def prepare(config, state):
         bundle.unlink(missing_ok=True)
         password.unlink(missing_ok=True)
     home_link = KIOSK_HOME / ".pki"
-    if home_link.is_symlink() or home_link.is_file():
-        home_link.unlink()
-    elif home_link.is_dir():
-        shutil.rmtree(home_link)
+    remove(home_link)
     home_link.symlink_to(KIOSK_RUN / "pki")
     command = browser_command(config, state["session"])
     script = "exec " + " ".join(f"'{part}'" for part in command) + "\n"
@@ -960,61 +1056,203 @@ def prepare(config, state):
     os.chown(KIOSK_HOME, *owner)
 
 
+def kiosk_left():
+    """What still runs of the kiosk, "" when nothing does. The unit alone
+    does not tell: its processes are in a login session of their own."""
+    state = run("systemctl", "show", "-P", "ActiveState", KIOSK_UNIT).stdout.strip()
+    if state not in ("inactive", "failed"):
+        return f"{KIOSK_UNIT} is {state or 'in an unknown state'}"
+    try:
+        pwd.getpwnam(KIOSK_USER)
+    except KeyError:
+        return ""
+    found = run("pgrep", "-u", KIOSK_USER, check=False)
+    if found.returncode == 1:
+        return ""
+    return (
+        f"processes of {KIOSK_USER} are running: {' '.join(found.stdout.split())}"
+        if found.returncode == 0
+        else f"pgrep failed: {found.stderr.strip()[:500]}"
+    )
+
+
+def stop_kiosk():
+    """Not done before nothing of it runs any more, whatever systemctl
+    said. The account is the kiosk's alone, so that everything of it can
+    be ended."""
+    left = kiosk_left()
+    said = ""
+    for command in (
+        ("systemctl", "stop", KIOSK_UNIT),
+        ("loginctl", "terminate-user", KIOSK_USER),
+        ("pkill", "-KILL", "-u", KIOSK_USER),
+    ):
+        if not left:
+            return
+        done = run(*command, check=False)
+        if done.returncode and not said:
+            said = f" ({command[0]}: {(done.stderr or done.stdout).strip()[:500]})"
+        # The first waits by itself.
+        left = wait_until_clear(kiosk_left, 0 if command[1] == "stop" else KIOSK_PATIENCE)
+    if left:
+        raise ExamModeError(f"it did not stop: {left}{said}")
+
+
+def withdraw_credential():
+    for path in (KIOSK_RUN / "pki", RUN / "bundle.p12", RUN / "bundle.password"):
+        remove(path)
+
+
 # --- turning it off -------------------------------------------------------------------------
 
 
 def deactivate():
-    """Undo everything, in an order in which a failure half-way leaves a
-    usable machine: first that it starts normally, last the network.
-    Every step is tried; the state is forgotten only when all worked, so
-    that it can be run again. Returns nothing; ExamModeError names the
-    steps that failed."""
-    state = load_state()
-    saved = read_json(SAVED) or {}
-    failed = []
+    """Undo everything, safe to repeat, in stages: a stage begins only
+    when the one before is done, and within one every step is tried.
 
-    def step(name, action):
+    1. The machine will start normally; the kiosk and its credential are
+       gone. Until then the rules stay: an open browser on an open
+       machine would be worse than a machine that has to be restarted.
+    2. The rules are lifted.
+    3. The normal target is reached and nothing of exam mode runs.
+    4. The services run that ran before, those too that the normal target
+       does not bring: started by a device or by hand.
+
+    Only then is forgotten what it takes to go back. ExamModeError names
+    what failed; the timer, as long as it runs, and whoever calls this
+    again start over with the same record."""
+    try:
+        state = load_state()
+    except ExamModeError as exc:
+        if not isinstance(exc.__cause__, ValueError):
+            raise
+        # Damaged. The machine still gets out, by the defaults.
+        print(f"exam mode: {exc}", flush=True)
+        state = None
+    if state is not None and not state.get("ending"):
+        # From here on the timer finishes this, should it fail, instead of
+        # putting the rules back. A full disk must not keep the machine
+        # locked, so this one failure is only told.
         try:
-            action()
-        except (ExamModeError, OSError) as exc:
-            failed.append(f"{name}: {exc}")
+            save_state({**state, "ending": True})
+        except OSError as exc:
+            print(f"exam mode: cannot note that it is ending: {exc}", flush=True)
+    steps = Steps("not everything could be restored; run 'deactivate' again")
+
+    steps.take("default target", restore_default_target, state)
+    steps.take("kiosk", stop_kiosk)
+    steps.take("credential in use", withdraw_credential)
+    steps.check()
+
+    lift_rules(steps)
+    steps.check()
+
+    steps.take("normal target", return_to_normal, state)
+    steps.check()
 
     if state is not None:
-        # From here on the timer finishes this, should it fail, instead of
-        # putting the rules back.
-        step("state", lambda: save_state({**state, "ending": True}))
-        step("default target", lambda: point_default_target(state["default_target"]))
-    step("kiosk", lambda: run("systemctl", "stop", KIOSK_UNIT, check=False))
-    step("credential in use", lambda: shutil.rmtree(KIOSK_RUN / "pki", ignore_errors=True))
-    step("udev rules", lambda: UDEV_RULES.unlink(missing_ok=True))
-    step("udev", lambda: run("udevadm", "control", "--reload"))
-    step("masked units", lambda: run("systemctl", "unmask", "--runtime", *MASKED))
-    if "sysrq" in saved:
-        step("sysrq", lambda: SYSRQ.write_text(saved["sysrq"]))
-    for path, value in saved.get("usb_hosts", {}).items():
-        if Path(path).exists():
-            step(path, lambda path=path, value=value: Path(path).write_text(value))
+        steps.take("services", start_again, state["units"], steps)
+    steps.check()
+
+    # Cosmetic, and an error for a unit that is not loaded.
+    run("systemctl", "reset-failed", *EXAM_UNITS, VERIFY_UNIT, check=False)
+    steps.take(str(RUN), remove, RUN)
+    steps.check()
+    steps.take(str(STATE), remove, STATE)
+    steps.check()
+
+
+def starts_in_exam_mode():
+    return DEFAULT_TARGET.is_symlink() and Path(os.readlink(DEFAULT_TARGET)).name == TARGET
+
+
+def restore_default_target(state):
+    if state is not None:
+        point_default_target(state["default_target"])
+    elif starts_in_exam_mode():
+        # Its record is lost: the distribution's own default.
+        point_default_target(None)
+
+
+def lift_rules(steps):
+    saved = {}
+    steps.take("record of this start", lambda: saved.update(read_json(SAVED) or {}))
+    steps.take("udev rules", remove, UDEV_RULES)
+    steps.take("udev", run, "udevadm", "control", "--reload")
+    masked = saved.get("masked", MASKED)
+    if masked:
+        steps.take("masked units", run, "systemctl", "unmask", "--runtime", *masked)
     if saved:
+        steps.take("sysrq", SYSRQ.write_text, saved["sysrq"])
+        for path in usb_hosts():
+            if str(path) in saved["usb_hosts"]:
+                steps.take(str(path), path.write_text, saved["usb_hosts"][str(path)])
         for path in usb_devices():
             if path.name not in saved["usb_kept_out"]:
-                step(path.name, lambda path=path: release_usb(path))
+                steps.take(path.name, release_usb, path)
         for name, path in connectors().items():
-            step(name, lambda path=path: path.write_text("detect"))
-    step("firewall", remove_firewall)
-    if failed:
-        raise ExamModeError(
-            "not everything could be restored; run 'deactivate' again:\n  - " + "\n  - ".join(failed)
-        )
-    shutil.rmtree(RUN, ignore_errors=True)
-    if state is None:
-        return
-    STATE.unlink(missing_ok=True)
-    run("systemctl", "daemon-reload")
-    run("systemctl", "reset-failed", "linuxlab-exam*", check=False)
+            steps.take(name, path.write_text, "detect")
+    steps.take("daemon-reload", run, "systemctl", "daemon-reload")
+    steps.take("firewall", remove_firewall)
+
+
+def return_to_normal(state):
+    """Go to the everyday target and see that it is reached: `--no-block`
+    only says that systemd took the job."""
+    running = [unit for unit in EXAM_UNITS if is_active(unit)]
+    if state is None and not running:
+        return  # It was not in exam mode: what runs is no business of ours.
     normal = run("systemctl", "get-default").stdout.strip()
+
+    def missing():
+        left = [unit for unit in EXAM_UNITS if is_active(unit)]
+        if left:
+            return f"still running: {', '.join(left)}"
+        return "" if is_active(normal) else f"{normal} is not reached"
+
+    # Once there, not again: it would stop what was started since.
+    if not missing():
+        return
     run("systemctl", "isolate", "--no-block", normal)
-    for unit in state["remote_units"]:
-        run("systemctl", "start", "--no-block", unit, check=False)
+    problem = wait_until_clear(missing, TARGET_PATIENCE)
+    if problem:
+        raise ExamModeError(f"{normal}: {problem}")
+
+
+def running_units():
+    """What runs now and can be started again by itself: not the login
+    prompts, nor what belongs to somebody's login."""
+    listed = run(
+        "systemctl", "list-units", "--plain", "--no-legend", "--state=active",
+        "--type=service,socket,timer,path",
+    ).stdout  # fmt: skip
+    units = [line.split()[0] for line in listed.splitlines() if line.strip()]
+    return [
+        unit
+        for unit in units
+        if unit not in (*EXAM_UNITS, VERIFY_UNIT)
+        and not re.match(r"(.*getty|autovt|user|user-runtime-dir)@", unit)
+    ]
+
+
+def start_again(units, steps):
+    running = running_units()
+    for unit in units:
+        if unit not in running:
+            steps.take(unit, start_unit, unit)
+
+
+def start_unit(unit):
+    shown = run("systemctl", "show", "-p", "LoadState", "-p", "Type", "-p", "CanStart", unit).stdout
+    facts = dict(line.split("=", 1) for line in shown.splitlines() if "=" in line)
+    if facts.get("LoadState") in ("not-found", "masked"):
+        print(f"exam mode: {unit} ran before and is no longer installed", flush=True)
+        return
+    if facts.get("Type") == "oneshot" or facts.get("CanStart") == "no":
+        return  # A job that was done, or a unit only systemd itself starts.
+    run("systemctl", "start", unit)
+    if not is_active(unit):
+        raise ExamModeError("it was started and does not run")
 
 
 def release_usb(path):
@@ -1061,10 +1299,12 @@ def console():
         if code and exit_code_matches(code, read_json(EXIT_HASH)):
             print("\n  Restoring the workstation...")
             # In a unit of its own: this console is among what ends.
-            run(
+            started = run(
                 "systemd-run", "--collect", "--unit=linuxlab-exam-exit",
-                "--property=IgnoreOnIsolate=yes", PROGRAM, "deactivate",
+                "--property=IgnoreOnIsolate=yes", PROGRAM, "deactivate", check=False,
             )  # fmt: skip
+            if started.returncode:
+                print(f"\n  {started.stderr.strip()}", flush=True)
             time.sleep(60)
             continue
         if code:
@@ -1089,8 +1329,61 @@ def installed_files():
 
 
 def refuse_while_active():
-    if load_state() is not None:
+    if load_state() is not None or starts_in_exam_mode() or is_active(TARGET):
         raise ExamModeError("exam mode is active: run 'deactivate' first")
+
+
+# What is written later than by 'install', or has no fixed content. Under
+# these names it is the profile's own once it is installed.
+def data_files():
+    return (CONFIG, NODE_ROOT, EXIT_HASH, KEY, CERTIFICATE, STATE, POLICY)
+
+
+def digest(content):
+    return hashlib.sha256(content).hexdigest()
+
+
+def is_ours(path, digests):
+    """Whether the file is still what 'install' wrote there."""
+    return path.is_file() and not path.is_symlink() and digest(path.read_bytes()) in digests
+
+
+def account_exists():
+    for look_up in (pwd.getpwnam, grp.getgrnam):
+        with contextlib.suppress(KeyError):
+            look_up(KIOSK_USER)
+            return True
+    return False
+
+
+def conflicts(files, record):
+    """What is on this machine under a name the profile uses and is not
+    the profile's, or not any more."""
+    known = record["files"] if record else {}
+    found = [
+        f"{path} was changed since it was installed" if str(path) in known else f"{path} exists"
+        for path in files
+        if os.path.lexists(path) and not is_ours(path, known.get(str(path), ()))
+    ]
+    if record is None:
+        found += [
+            f"{path} exists" for path in (*data_files(), KIOSK_HOME) if os.path.lexists(path)
+        ]
+        if account_exists():
+            found.append(f"there is a user or a group {KIOSK_USER}")
+    return found
+
+
+def installed_files_by_name():
+    """Without asking SOURCE: the program may run from its installed
+    place, where the originals are not beside it."""
+    units = [UNITS / unit for unit in (*EXAM_UNITS, VERIFY_UNIT)]
+    return [PROGRAM, PAM, *(XKB / name for name in XKB_FILES), *units, DROP_IN, NETWORK_DROP_IN]
+
+
+def missing_directories(paths):
+    """The directories that have to be made for these files."""
+    return {parent for path in paths for parent in path.parents if not parent.exists()}
 
 
 def is_enabled(unit):
@@ -1099,24 +1392,56 @@ def is_enabled(unit):
 
 def install(config_file, node_root, exit_code):
     """Safe to repeat: the same input leaves the same machine. The
-    workstation goes on as before; nothing starts and nothing is locked."""
+    workstation goes on as before; nothing starts and nothing is locked.
+
+    Everything it brings is noted in the manifest, and noted before it is
+    there: 'uninstall' takes away what is in the manifest and no more, and
+    nothing that was there before is written over."""
     refuse_while_active()
     text = config_file.read_text()
     config = Config(text)
     if run("openssl", "x509", "-in", node_root, "-noout", check=False).returncode:
         raise ExamModeError(f"{node_root} is not a certificate")
-    for directory, mode in ((ETC, 0o755), (KEY.parent, 0o700), (VAR, 0o755)):
-        directory.mkdir(parents=True, exist_ok=True)
-        directory.chmod(mode)
+    if exit_code is not None:
+        check_exit_code(exit_code)
+    files = {
+        target: (source.read_bytes(), mode)
+        for target, (source, mode) in installed_files().items()
+    }
+    files[DROP_IN] = (
+        f"[Service]\nBindReadOnlyPaths={POLICY.parent}:{config.policy_dir}\n".encode(),
+        0o644,
+    )
+    # What gives this machine its network today does so in exam mode too.
+    wanted = "".join(f"Wants={unit}\n" for unit in NETWORK_UNITS if is_enabled(unit))
+    files[NETWORK_DROP_IN] = (f"[Unit]\n{wanted}".encode(), 0o644)
+
+    record = read_json(MANIFEST)
+    found = conflicts(files, record)
+    if found:
+        raise ExamModeError(
+            "nothing was changed: this is not the profile's own. Move it away or rename it:\n  - "
+            + "\n  - ".join(found)
+        )
+    earlier = record or {"files": {}, "directories": []}
+    directories = missing_directories((*files, *data_files(), config.policy_dir / "file"))
+    made = sorted({*earlier["directories"], *map(str, directories)})
+    # Until every file is written, either content is the profile's.
+    both = {name: list(digests) for name, digests in earlier["files"].items()}
+    for path, (content, _) in files.items():
+        both[str(path)] = [*both.get(str(path), []), digest(content)]
+    write_file(MANIFEST, json.dumps({"files": both, "directories": made}, indent=1), 0o600)
+
+    for directory in sorted(directories):
+        directory.mkdir(exist_ok=True)
+        directory.chmod(0o700 if directory == KEY.parent else 0o755)
     write_file(CONFIG, text)
     write_file(NODE_ROOT, node_root.read_bytes())
     if exit_code is not None:
-        write_file(EXIT_HASH, json.dumps(hash_exit_code(check_exit_code(exit_code))), 0o600)
-    for target, (source, mode) in installed_files().items():
-        write_file(target, source.read_bytes(), mode)
-    try:
-        pwd.getpwnam(KIOSK_USER)
-    except KeyError:
+        write_file(EXIT_HASH, json.dumps(hash_exit_code(exit_code)), 0o600)
+    for path, (content, mode) in files.items():
+        write_file(path, content, mode)
+    if not account_exists():
         run(
             "useradd", "--system", "--user-group", "--shell", "/usr/sbin/nologin",
             "--home-dir", KIOSK_HOME, "--no-create-home", KIOSK_USER,
@@ -1124,12 +1449,9 @@ def install(config_file, node_root, exit_code):
     account = pwd.getpwnam(KIOSK_USER)
     KIOSK_HOME.mkdir(mode=0o700, exist_ok=True)
     os.chown(KIOSK_HOME, account.pw_uid, account.pw_gid)
-    config.policy_dir.mkdir(parents=True, exist_ok=True)
-    write_file(DROP_IN, f"[Service]\nBindReadOnlyPaths={POLICY.parent}:{config.policy_dir}\n")
-    # What gives this machine its network today does so in exam mode too.
-    wanted = "".join(f"Wants={unit}\n" for unit in NETWORK_UNITS if is_enabled(unit))
-    write_file(NETWORK_DROP_IN, f"[Unit]\n{wanted}")
     run("systemctl", "daemon-reload")
+    now = {**both, **{str(path): [digest(content)] for path, (content, _) in files.items()}}
+    write_file(MANIFEST, json.dumps({"files": now, "directories": made}, indent=1), 0o600)
 
 
 def request(output):
@@ -1157,26 +1479,62 @@ def install_certificate(path):
 
 
 def uninstall():
-    """Take away what 'install' brought and nothing else. The browser and
-    the packages stay."""
+    """Take away what the manifest says 'install' brought, and nothing
+    else. A file that was changed since stays, and so does a directory
+    with something in it. The browser and the packages stay. Safe to
+    repeat; the program and the manifest go last, for the next try."""
     refuse_while_active()
-    for target in installed_files_on_disk():
-        target.unlink(missing_ok=True)
-    for drop_in in (DROP_IN, NETWORK_DROP_IN):
-        drop_in.unlink(missing_ok=True)
-        with contextlib.suppress(OSError):
-            drop_in.parent.rmdir()
-    for directory in (ETC, VAR, KIOSK_HOME):
-        shutil.rmtree(directory, ignore_errors=True)
-    run("userdel", KIOSK_USER, check=False)
-    run("systemctl", "daemon-reload")
+    record = read_json(MANIFEST)
+    if record is None:
+        print("exam mode is not installed; nothing was removed")
+        for found in conflicts(installed_files_by_name(), None):
+            print(f"not recorded as the profile's, and left alone: {found}")
+        return
+    steps = Steps("not everything could be removed; run 'uninstall' again")
+
+    def take_away(path):
+        if is_ours(path, record["files"].get(str(path), ())):
+            remove(path)
+        elif os.path.lexists(path):
+            print(f"kept, because it was changed since it was installed: {path}")
+
+    steps.take("kiosk", stop_kiosk)
+    for name in record["files"]:
+        if Path(name) != PROGRAM:
+            steps.take(name, take_away, Path(name))
+    steps.take("daemon-reload", run, "systemctl", "daemon-reload")
+    for path in (*data_files(), KIOSK_HOME):
+        steps.take(str(path), remove, path)
+    steps.take(f"user {KIOSK_USER}", remove_account)
+    steps.check()
+
+    steps.take(str(PROGRAM), take_away, PROGRAM)
+    # The deepest first; the manifest is in one of them.
+    directories = sorted(map(Path, record["directories"]), reverse=True)
+    for path in directories:
+        if path not in MANIFEST.parents:
+            steps.take(str(path), remove_if_empty, path)
+    steps.check()
+    remove(MANIFEST)
+    for path in directories:
+        if path in MANIFEST.parents:
+            remove_if_empty(path)
+    print("removed. Revoke this workstation's credential on the Node.")
 
 
-def installed_files_on_disk():
-    # By name, not by asking SOURCE: the program may run from its
-    # installed place, where the originals are not beside it.
-    units = [path for path in UNITS.glob("linuxlab-exam*") if path.is_file()]
-    return [PROGRAM, PAM, *(XKB / name for name in XKB_FILES), *units]
+def remove_account():
+    if account_exists():
+        run("userdel", KIOSK_USER)
+
+
+def remove_if_empty(path):
+    try:
+        path.rmdir()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+            raise
 
 
 # --- the command line -----------------------------------------------------------------------
@@ -1190,6 +1548,9 @@ def print_status():
         problem = credential_problem(config)
         print(f"credential: {problem or 'OK'}")
         return 0
+    if state.get("ending"):
+        print(f"{config.label}: exam mode did not end completely: run 'deactivate'")
+        return 1
     print(f"{config.label}: exam mode is on for session {state['session']}")
     print(f"ends by itself at {state['expires_at']}")
     problems = state_problems(config, state)
@@ -1271,7 +1632,6 @@ def change(action, options):
         print("the credential is installed")
     elif action == "uninstall":
         uninstall()
-        print("removed. Revoke this workstation's credential on the Node.")
     elif action == "deactivate":
         deactivate()
         print("exam mode is off")
