@@ -25,7 +25,8 @@ the exam pages of one Node and nothing else:
   one plugged in before or during the test;
 - every display connector but one is switched off;
 - SSH and the usual remote-control services are stopped, and the network
-  carries HTTPS to the Node and nothing else, in either direction;
+  carries HTTPS to the Node and nothing else, in either direction, but for
+  [four named exceptions](#what-the-network-still-carries);
 - a power cut or a restart leads back into exam mode, until the time you
   set, at the latest after `max_hours`. A machine is never locked for good.
 
@@ -47,6 +48,25 @@ It does **not** protect against:
 A credential shows that the profile was installed on that machine. It is
 not proof that the machine is locked at this moment. That is why
 `status`, and a look at every screen, stay part of the procedure.
+
+### What the network still carries
+
+These, and no others. Nothing here can be widened in the configuration,
+except by naming a time server:
+
+| Exception | Why | Limit |
+| --- | --- | --- |
+| Loopback | Programs of the machine itself | Never leaves the machine |
+| DHCP (UDP 68 to 67) | Without it the machine loses its address in a long session | Only these two ports |
+| IPv6 neighbour discovery | IPv6 does not work without it | Only when the Node or a time server has an IPv6 address |
+| NTP (UDP 123) | Only if the room needs it | **Off unless you name servers.** Only the addresses in `ntp_servers` |
+
+Leave `ntp_servers` empty if you can: deadlines run by the Node's clock,
+and the precheck refuses a workstation whose clock is more than two
+minutes off. If you need it, name a time server of the school's own that
+the administrator has approved, not one on the Internet: a test must work
+without Internet, and every address named here is one more that the
+machine may talk to.
 
 ## Requirements
 
@@ -120,6 +140,12 @@ workstation except as part of the certificates issued below.
    The machine works as before: nothing is started or locked. Running
    `install` again with changed files updates it (`--keep-exit-code` does
    not ask again).
+
+   `install` never writes over anything that is not the profile's: if a
+   file, a masked unit or an account of the same name is there already, or
+   if somebody changed a unit of the profile, it names it and changes
+   nothing. Put your own additions into files of their own, for example a
+   drop-in `linuxlab-exam-kiosk.service.d/override.conf`.
 4. Make the credential. The private key is drawn on the workstation and
    never leaves it; only the request (`.csr`) goes to the Node.
 
@@ -219,14 +245,27 @@ lower level.
   returns to its login screen. Ctrl+Alt+F7 goes back to the test. After a
   wrong code the next try takes longer each time.
 - Or do nothing: exam mode ends by itself at the time that was set.
-- If `deactivate` reports that something could not be restored, it goes on
-  trying every 15 seconds; `sudo linuxlab-exam-mode deactivate` tries at
-  once. That it starts normally again is restored first.
+- If something cannot be restored, `deactivate` names it and keeps the
+  record of how the machine was; nothing is forgotten before the machine
+  is seen to be back to normal. As long as the exam screen is there, it is
+  tried again every 15 seconds. Otherwise put right what is named and run
+  `sudo linuxlab-exam-mode deactivate` again, as often as you like: what
+  is done already is not done twice. `status` tells whether it is
+  finished; until then neither `activate` nor `uninstall` starts.
+- If the browser cannot be stopped, the machine stays closed on purpose,
+  without its credential. Switch it off and on: that it starts normally is
+  put right before anything else. Then sign in and run `deactivate` once
+  more.
+- Every service that ran before is started again, also one started by
+  hand. If one is named that does not start any more, repair it, or
+  `systemctl mask` it if you no longer want it, and run `deactivate`
+  again.
 - If all else fails: restart, and in the boot menu add
   `systemd.unit=multi-user.target` to the kernel line. Sign in as the
   administrator and run `sudo linuxlab-exam-mode deactivate`.
 
-What exam mode changes is either gone after a restart or written down
+Programs of a signed-in user are not among them: whoever was signed in
+signs in again. What exam mode changes is either gone after a restart or written down
 before the change, in `/var/lib/linuxlab-exam/state.json`. It touches no
 user's files, no existing firewall rules, no login settings and no system
 certificate store.
@@ -237,9 +276,19 @@ certificate store.
 sudo linuxlab-exam-mode uninstall
 ```
 
-removes the program, its units, the kiosk user, the configuration, the key
-and the certificate. Packages, the browser and a few empty directories
-stay. Then revoke the credential on the Node.
+removes what `install` brought, by the list it kept in
+`/var/lib/linuxlab-exam/installed.json`: the program, its units, the kiosk
+user, the configuration, the key and the certificate, and the directories
+it made if they are empty. Everything else stays:
+
+- packages and the browser;
+- your own files, also those whose names begin with `linuxlab-exam`, and
+  `/etc/linuxlab-exam/kiosk.env` if you made one;
+- a unit of the profile that was changed after installation. `uninstall`
+  names it; delete it yourself if you do not need it.
+
+If it reports a failure, put that right and run it again. Then revoke the
+credential on the Node.
 
 ## Common errors
 
@@ -251,6 +300,8 @@ stay. Then revoke the credential on the Node.
 | `the Node does not answer over HTTPS as expected` | Wrong name or address in the configuration, another root certificate, or the credential was signed by another authority |
 | `the Node does not hold this session` | Not unlocked yet, or a wrong id |
 | `exactly one display must be connected` | Unplug the other, also a projector. On a laptop with a second screen, close neither: unplug it |
+| `nothing was changed: this is not the profile's own` | Something of the same name is there already. Move the files it names away, or rename the account, then `install` again |
+| `exam mode did not end completely` | An earlier `deactivate` failed half-way: run it again |
 | The screen stays black | The compositor does not get along with the graphics driver: `journalctl -u linuxlab-exam-kiosk`. Try `WLR_RENDERER=pixman` in `/etc/linuxlab-exam/kiosk.env` |
 | A page of the browser instead of the test | The browser does not read the policy: `browser_policy_dir` must be the directory of exactly this browser |
 
@@ -282,4 +333,9 @@ must hold. Note the model, the date and who looked.
       the USB stick, the second display, the network and SSH.
 - [ ] With `--hours 1` and nobody touching it, the machine is back to
       normal after an hour.
-- [ ] `uninstall`, then a restart: the machine is as before.
+- [ ] After the exit code, and again after `deactivate` a second time, the
+      login screen, SSH and every service that ran before are there.
+- [ ] Put a file of your own beside the profile, such as
+      `/etc/systemd/system/linuxlab-exam-room-monitor.service`.
+      `uninstall`, then a restart: the machine is as before, and your file
+      is still there.

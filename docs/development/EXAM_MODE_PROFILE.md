@@ -12,16 +12,22 @@ operator's side is `docs/operator/exam-mode-kiosk.md`.
 | Credential | `linuxlab/exam/kiosk.py`, `ExamKioskCredential`, `manage_node_kiosk_credential` | Issues, revokes, replaces; **verifies** what a request presents |
 | Admission | `exam/access.py`, `exam/views.py`, `exam/sessions.py` | Refuses a `kiosk` session to a machine that does not meet the level |
 
-Interpretation of ADR-020, for the Owner's attention:
+How ADR-020 is read, as decided by the Owner on 2026-12-23 after the first
+review:
 
-- *"ships no agent"* (point 1): the profile is made of systemd units, a
-  timer and a command that runs to its end. It has no listening port, does
-  not contact the Node except through the browser and the administrator's
-  own `precheck`, and takes no orders from the Node.
+- *"ships no agent"* (point 1): a systemd timer and oneshot services that
+  carry out local policy are accepted, as long as nothing is added that
+  controls the machine from elsewhere or takes orders from the Node. The
+  profile has no listening port and does not contact the Node except
+  through the browser and the administrator's own `precheck`.
 - *"issued by the Node's certificate authority or an equivalent"* (point
-  6): a separate authority is used, whose only purpose is these
-  credentials. Caddy's own authority signs the Node's server certificate;
-  a workstation key signed by it would be trusted for more than it should.
+  6): a separate authority for these credentials is accepted. Caddy's own
+  authority signs the Node's server certificate; a workstation key signed
+  by it would be trusted for more than it should.
+- The network exceptions listed below are accepted; NTP is off unless
+  configured.
+- `graded` stays refused at both levels, and R31 is not closed before
+  acceptance on real hardware.
 
 ## Three states, kept apart
 
@@ -55,11 +61,42 @@ school manages, without administrator rights.
 | Machine without the profile | No certificate: refused. A forged header does not help: only Caddy knows the token, and it overwrites the headers | |
 | Machine with the profile, not in exam mode | The key is root's; an everyday browser cannot present it | An administrator can |
 | A `kiosk` session run at a lower level | The level cannot be changed; no path lowers it; a Node that cannot verify does not open the session | |
-| Machine locked for good | Ends by itself; exit code; boot menu; every step undoable, state written first | |
+| Machine locked for good | Ends by itself; exit code; boot menu; every step undoable, state written first and forgotten last | |
+| Rules lifted while the kiosk still runs | The kiosk is seen to be gone, processes and credential, before the first rule is lifted; otherwise the rules stay | A process the kernel cannot end: restart, the normal target is already set |
+| The profile takes the administrator's files for its own | A manifest of what `install` wrote, with digests; `install` refuses on a conflict | |
 
 Out of scope, and said so to operators: the workstation's and the Node's
 administrator, physical access to the inside of a machine, boot from
 another medium.
+
+## The way back
+
+`deactivate` runs in stages; one begins only when the one before is done
+and checked:
+
+1. normal default target; kiosk stopped (unit and processes); credential
+   gone;
+2. rules lifted: udev, masks, SysRq, USB, displays, `daemon-reload`,
+   firewall;
+3. the normal target reached and no unit of the profile running;
+4. every service, socket, timer and path running that ran before, also
+   those the normal target does not bring.
+
+`state.json` (what the machine was like) and `saved.json` (what this start
+was like) are deleted after the last stage only. So every stage can fail,
+be killed or lose power, and the next run starts from the same record.
+What was once done is not done again: a machine that is back at its normal
+target is not isolated a second time.
+
+`uninstall` works from `installed.json`, which `install` writes before the
+first file. It holds the digest of every file, the directories that were
+made, and is deleted last, after the program.
+
+A command whose failure is ignored is one of these: its effect is checked
+afterwards (`systemctl stop`, `terminate-user`, `pkill`,
+`terminate-session`), the failure is the answer (`is-active`, `pgrep`,
+`nft list`, each with the exit codes that count as one), or it changes
+nothing that matters (`reset-failed`).
 
 ## Network exceptions against ADR-020
 
@@ -87,7 +124,8 @@ machine, **P** on a physical workstation. No line has **P** yet.
 | Only the Node's network | `firewall_rules` | `…lets_out_only…`, `…gone_or_changed…` | U, V |
 | Node refuses other machines | `kiosk.py`, `access.py`, `views.py` | `test_kiosk_admission.py`, `test_kiosk_credentials.py` | I, V |
 | Works without Internet | no outside dependency | | V: no route but the Node |
-| Recovery | `deactivate`, `is_expired`, exit console | `…restores…`, `…fails…`, `…ends_by_itself`, `…leaves_nothing` | U, V |
+| Recovery | `deactivate`, `is_expired`, exit console | `…restores…`, `…fails_at_any_stage…`, `…interrupted_at_any_command…`, `…cannot_be_stopped…`, `…ends_by_itself` | U, V |
+| Leaves the machine as it was | `install`, `uninstall`, `installed.json` | `…administrator…`, `…changes_nothing`, `…again_and_again…` | U, V |
 
 ## The run in a virtual machine, 2026-12-23
 
@@ -121,6 +159,25 @@ through an emulated USB keyboard and the screen was read from screenshots.
 | Started with `systemd.unit=multi-user.target`, then `deactivate` | Everyday desktop, SSH back |
 | `uninstall` | Nothing of the profile left but empty directories |
 | Requests past the workstation: no certificate; forged headers, also spelled with underscores; straight to Gunicorn; a certificate of another authority; plain HTTP | 403; 403; 503; TLS refused; 403 |
+
+### Corrective run, 2026-12-23, after the first review
+
+The same machine and set-up. Failures were injected by a wrapper around
+`systemctl` that refuses one command line; unit files of an administrator
+(`linuxlab-exam-room-monitor.service`, a drop-in for the kiosk unit, a
+service started by hand) were in place before installing.
+
+| Tried | Result |
+| --- | --- |
+| `uninstall` of the reviewed version `1922d7c` | **Deleted `linuxlab-exam-room-monitor.service`**: the finding, on a real system |
+| `install` over that earlier version, which kept no list | Refused, every file and the account named, nothing changed |
+| `systemctl stop` of the kiosk fails | Reported; no kiosk process and no credential left; firewall and USB rules still on; record kept; normal default target set |
+| `daemon-reload` fails | Reported on the screen; record kept; the timer tries again |
+| `isolate` fails | The same; `status` says that exam mode did not end, `activate` and `uninstall` refuse |
+| The failure is gone: `deactivate`, three times | Everyday desktop, SSH, xrdp, displays, USB and SysRq back; the later runs change nothing |
+| Power cut after a failed `isolate` | Starts to the everyday desktop; `deactivate` then finishes |
+| Exit code typed at Ctrl+Alt+F8 | Everyday desktop. **The first run lost `systemd-rfkill.socket`**, which a device had started and the normal target does not bring; since then every running service is recorded and started again. Second run: the same units as before, but for one made with `systemd-run`, which no longer exists once it is stopped; `deactivate` says so |
+| `uninstall` with `daemon-reload` failing, then again, then again | Reported, program still there; finished; "not installed". Files, modes and accounts as before installing, plus the administrator's `kiosk.env` and a unit that was changed by hand |
 
 ## Not verified
 

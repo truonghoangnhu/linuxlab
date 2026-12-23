@@ -26,5 +26,7 @@ max_hours = 8
 # USB devices besides keyboards, mice and hubs, as vendor:product. A
 # device that stores data stays out even when it is named here.
 usb_allowed =
-# Only if the room keeps time from its own servers: their addresses.
+# Empty: no time server is reached during a test, and none is needed. Only
+# if the room does need one: the addresses of the school's own servers,
+# approved by the administrator. Not servers on the Internet.
 ntp_servers =
