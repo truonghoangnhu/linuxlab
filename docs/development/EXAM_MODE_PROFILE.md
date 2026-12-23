@@ -64,6 +64,7 @@ school manages, without administrator rights.
 | Machine locked for good | Ends by itself; exit code; boot menu; every step undoable, state written first and forgotten last | |
 | Rules lifted while the kiosk still runs | The kiosk is seen to be gone, processes and credential, before the first rule is lifted; otherwise the rules stay | A process the kernel cannot end: restart, the normal target is already set |
 | The profile takes the administrator's files for its own | A manifest of what `install` wrote, with digests; `install` refuses on a conflict | |
+| `deactivate` undoes what is the administrator's | A record of what exam mode holds, each entry undone once; without a record only what tells by itself whose it is ("Whose it is") | During an exam the names belong to exam mode |
 
 Out of scope, and said so to operators: the workstation's and the Node's
 administrator, physical access to the inside of a machine, boot from
@@ -86,7 +87,8 @@ and checked:
 was like) are deleted after the last stage only. So every stage can fail,
 be killed or lose power, and the next run starts from the same record.
 What was once done is not done again: a machine that is back at its normal
-target is not isolated a second time.
+target is not isolated a second time, and a rule that is lifted leaves the
+record at once.
 
 `uninstall` works from `installed.json`, which `install` writes before the
 first file. It holds the digest of every file, the directories that were
@@ -97,6 +99,47 @@ afterwards (`systemctl stop`, `terminate-user`, `pkill`,
 `terminate-session`), the failure is the answer (`is-active`, `pgrep`,
 `nft list`, each with the exit codes that count as one), or it changes
 nothing that matters (`reset-failed`).
+
+### Where the machine stands
+
+`find_condition` tells these apart, for `deactivate` and `status`:
+
+| Condition | Known by | `deactivate` |
+| --- | --- | --- |
+| Never on | No state file and no trace; no policy file either, which every activation writes and only `uninstall` takes away | Changes nothing, and says so |
+| Ended | No state file and no trace, but the policy file | Changes nothing, and says so |
+| On, ending | The state file | All stages; one that began to end goes on where it stopped |
+| Damaged | A state file that cannot be read as one | All stages, by `saved.json` if that is there, else by what tells by itself whose it is |
+| Lost | No state file, and a trace of exam mode | The same |
+
+A trace is: the default target is `linuxlab-exam.target`; `/run/linuxlab-exam`
+exists; a unit of the profile runs; the loaded firewall table is exam
+mode's. That is why a missing state file alone does not end the matter.
+With `state.json` damaged or lost the former default target and the
+services are not known: the distribution's default is set and that is said.
+
+### Whose it is
+
+Nothing on the running system is undone for its name alone. The record,
+`saved.json` under `/run`, has an entry for everything exam mode is about
+to change, and is written before the first of it but for the firewall,
+which comes first and is marked. `state.json` has a copy with the boot id,
+so that either is enough, and a copy of an earlier start is not used.
+
+| Artifact | Undone when | Otherwise |
+| --- | --- | --- |
+| Runtime masks | The record says exam mode made them: those that were there before are not in it | Left. A mask looks like any other, so without any record both stay and `deactivate` names them |
+| `/run/udev/rules.d/70-linuxlab-exam.rules` | Its content is what exam mode wrote | Left and named, also when it was changed during the exam |
+| `table inet linuxlab_exam` | It has the comment `LinuxLab exam mode`, or is what was seen right after loading | Left and named |
+| Default target | It still is `linuxlab-exam.target` | Left |
+| SysRq, USB | The record has the values from before. A USB device the administrator had kept out stays out, during the exam and after; one that came during the exam is let in only where new ones were let in before | Left |
+| Displays | The record says the connectors were forced. The kernel does not tell whether one was forced before: all go back to `detect` | Left |
+| Kiosk unit and processes, `/run/linuxlab-exam*` | Exam mode is on or did not end: the account and the directories are the profile's alone | Left |
+
+What is left without a record is under `/run` or in the kernel: one restart
+undoes it, and the default target is put right in the first stage. The
+precheck refuses to start on a machine that has a table or a rule file of
+that name, or a trace of an exam that did not end.
 
 ## Network exceptions against ADR-020
 
@@ -178,6 +221,27 @@ service started by hand) were in place before installing.
 | Power cut after a failed `isolate` | Starts to the everyday desktop; `deactivate` then finishes |
 | Exit code typed at Ctrl+Alt+F8 | Everyday desktop. **The first run lost `systemd-rfkill.socket`**, which a device had started and the normal target does not bring; since then every running service is recorded and started again. Second run: the same units as before, but for one made with `systemd-run`, which no longer exists once it is stopped; `deactivate` says so |
 | `uninstall` with `daemon-reload` failing, then again, then again | Reported, program still there; finished; "not installed". Files, modes and accounts as before installing, plus the administrator's `kiosk.env` and a unit that was changed by hand |
+
+### Second corrective run, 2026-12-23, after the second review
+
+The same machine. "Their own" is a runtime mask of `autovt@.service` and
+`ctrl-alt-del.target`, a rule file and a firewall table with the names of
+exam mode, made by the administrator.
+
+| Tried | Result |
+| --- | --- |
+| `deactivate` of the reviewed version `5223f87` on a machine that never was in exam mode, with their own | **All of it gone**: the finding, on a real system |
+| The corrected version, twice | Nothing changed, "it has never been on" |
+| `ctrl-alt-del.target` masked before; activate; `deactivate` | Everyday desktop; that mask still there, the one of exam mode gone |
+| Then their own made; `deactivate` twice more | Nothing changed, "the last one ended completely" |
+| `precheck` with their own in place | Refused, table and rule file named |
+| `state.json` deleted during the exam | `status`: "lost"; `deactivate`: everything back but for a unit started by hand; default target of the distribution, as it says; the mask from before still there |
+| `/run/linuxlab-exam` deleted during the exam, then the timer | Record written again from the copy, with the values from before the exam; exam goes on |
+| `isolate` fails; their own made; the timer tries again; repaired; `deactivate` | Their own untouched throughout; everyday desktop, the same units as before |
+| Both deleted during the exam | Everyday desktop, network open. Masks, USB and SysRq left as they were and named; after one restart all three back |
+| Power cut during the exam, `ctrl-alt-del.target` masked by `tmpfiles.d` at every start | Back in the test, a record of the new start in both places; `deactivate` leaves that mask |
+| `state.json` damaged, then a power cut | Starts to the exam target without a kiosk; exit code typed at Ctrl+Alt+F8; everyday desktop |
+| `uninstall`, twice | Removed; "not installed" |
 
 ## Not verified
 

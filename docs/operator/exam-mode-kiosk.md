@@ -252,6 +252,18 @@ lower level.
   `sudo linuxlab-exam-mode deactivate` again, as often as you like: what
   is done already is not done twice. `status` tells whether it is
   finished; until then neither `activate` nor `uninstall` starts.
+- On a machine where exam mode is not on, `deactivate` changes nothing and
+  says so. A mask, a udev rule or a firewall table of your own stays, also
+  if it has the name that exam mode uses, whether you made it before the
+  exam or after. Only while an exam is on do these names belong to exam
+  mode: `systemctl mask --runtime` of `autovt@.service` and
+  `ctrl-alt-del.target`, `/run/udev/rules.d/70-linuxlab-exam.rules`,
+  `table inet linuxlab_exam`. Do not change them then.
+- If the record of how the machine was is lost or damaged, `status` says
+  so and `deactivate` still gets the machine out. It then names what it
+  could not tell from your own settings and left as it is: restart the
+  machine once. If you had chosen a default target of your own, set it
+  again.
 - If the browser cannot be stopped, the machine stays closed on purpose,
   without its credential. Switch it off and on: that it starts normally is
   put right before anything else. Then sign in and run `deactivate` once
@@ -297,6 +309,8 @@ credential on the Node.
 | `a browser from a snap is not supported` | Install the `.deb` of the browser and name its path in the configuration |
 | `the Node refuses this workstation (HTTP 403)` | Credential missing on the Node, revoked or ended: `list` on the Node |
 | `the Node refuses this workstation (HTTP 503)` | The Node's own set-up: `check` on the Node, and that Caddy has the token |
+| `there is a firewall table inet linuxlab_exam already`, `there is a file /run/udev/rules.d/70-linuxlab-exam.rules already` | It is not exam mode's. Rename yours |
+| `exam mode did not end completely` | Run `deactivate`; it names what is in the way |
 | `the Node does not answer over HTTPS as expected` | Wrong name or address in the configuration, another root certificate, or the credential was signed by another authority |
 | `the Node does not hold this session` | Not unlocked yet, or a wrong id |
 | `exactly one display must be connected` | Unplug the other, also a projector. On a laptop with a second screen, close neither: unplug it |
