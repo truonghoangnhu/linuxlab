@@ -67,6 +67,7 @@ def test_a_graded_session_is_refused_at_the_supervised_level_and_the_rule_says_w
     problem = conditions_problem("graded", "supervised")
 
     assert "graded" in problem
+    assert "it waits for the kiosk level" in problem
     assert "supervised" in problem
     assert "ADR-020" in problem
 
