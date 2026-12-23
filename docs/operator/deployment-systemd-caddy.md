@@ -39,7 +39,9 @@ deploy/
 │   └── linuxlab-node.service
 ├── caddy/
 │   ├── Caddyfile.central.example
-│   └── Caddyfile.node.example
+│   ├── Caddyfile.node.example
+│   └── Caddyfile.node-kiosk.example
+├── exam-mode/                    # for workstations, not for the Node
 └── env/
     ├── central.env.example
     └── node.env.example
@@ -114,6 +116,11 @@ node.example.invalid {
 Replace `node.example.invalid` with the name or LAN IP address the
 workstations use. Exam routes answer only on the HTTPS site; see
 [node.md](node.md) for the root certificate workstations must trust.
+
+`deploy/caddy/Caddyfile.node-kiosk.example` takes its place on a Node that
+runs sessions at the `kiosk` level. It also asks browsers for a client
+certificate, and `deploy/exam-mode/` is what puts one on a workstation:
+[exam-mode-kiosk.md](exam-mode-kiosk.md).
 
 ### Environment files
 

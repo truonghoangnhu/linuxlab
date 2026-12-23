@@ -150,3 +150,14 @@ PKCS#8 form at the fixed path `/etc/linuxlab/keys/dossier-signing.key`
 (mode `0600`, a regular file, not a symlink). It is created on the Node
 and never copied anywhere; only its public half is registered on Central.
 See [exam-dossier.md](exam-dossier.md).
+
+## Node kiosk authority and proxy token
+
+A Node that runs sessions at the `kiosk` level holds three more files in
+`/etc/linuxlab/keys/`: `kiosk-ca.key` (an unencrypted EC private key,
+mode `0600`) and `kiosk-ca.crt`, which sign the credentials of the
+workstations, and `kiosk-proxy.token` (mode `0600`), a secret shared with
+the Node's own Caddy, which has it as `LINUXLAB_KIOSK_PROXY_TOKEN`. They
+are created on the Node; none is a Django setting. Without them every
+other session works as before. See
+[exam-mode-kiosk.md](exam-mode-kiosk.md).

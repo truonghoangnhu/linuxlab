@@ -76,13 +76,19 @@ the invigilator screen and stated in its dossier
 | Purpose | `mock` | A trial: its results are not marks |
 | | `graded` | Its results count |
 | Protection level | `supervised` | Registered workstations, invigilators in the room, signals on the invigilator screen. Nothing keeps a candidate from opening another program |
-| | `kiosk` | As above, and every workstation runs the exam-mode profile |
+| | `kiosk` | As above, and every workstation presents the credential of the exam-mode profile ([exam-mode-kiosk.md](exam-mode-kiosk.md)) |
 
-**This version runs only `mock` sessions at the `supervised` level.** The
-exam-mode profile does not exist yet, so a session cannot be planned at
-the `kiosk` level, and a `graded` session is refused at the `supervised`
-level: it is not planned, not built into a package, not installed on a
-Node and not opened. Do not use a session of this version for marks.
+**This version runs only `mock` sessions, at either level.** A `graded`
+session is refused at both: it is not planned, not built into a package,
+not installed on a Node and not opened. Allowing it takes a later
+architecture decision, after the exam-mode profile has been tried in a
+real room (ADR-020 point 5). Do not use a session of this version for
+marks.
+
+A session keeps the level it was planned at. A Node that is not set up to
+check the credentials of a `kiosk` session does not open it. Install this
+version on the Node before importing a `kiosk` package: an earlier one
+refuses it.
 
 Because the package now carries these two values, its content is format 2.
 A Node of this version refuses a package built by an earlier version

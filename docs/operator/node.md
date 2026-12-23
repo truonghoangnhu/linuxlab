@@ -140,4 +140,6 @@ certificate authority is lost, every workstation needs the new root
 certificate. The whole exam-day procedure is in
 [exam-packages.md](exam-packages.md). After the session, the signed
 record of the session is exported as described in
-[exam-dossier.md](exam-dossier.md).
+[exam-dossier.md](exam-dossier.md). For sessions at the `kiosk` level the
+Node needs another Caddyfile and a name rather than an address:
+[exam-mode-kiosk.md](exam-mode-kiosk.md).

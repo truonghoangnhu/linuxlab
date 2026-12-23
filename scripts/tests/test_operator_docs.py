@@ -27,6 +27,7 @@ REQUIRED_FILES = [
     "exam-packages.md",
     "exam-results.md",
     "exam-dossier.md",
+    "exam-mode-kiosk.md",
 ]
 
 # The only release-gate CLI flag that actually exists
@@ -40,6 +41,7 @@ REAL_TEMPLATE_PATHS = [
     "deploy/systemd/linuxlab-node.service",
     "deploy/caddy/Caddyfile.central.example",
     "deploy/caddy/Caddyfile.node.example",
+    "deploy/caddy/Caddyfile.node-kiosk.example",
     "deploy/env/central.env.example",
     "deploy/env/node.env.example",
 ]
@@ -264,6 +266,30 @@ def test_exam_packages_doc_states_the_conditions_a_session_is_planned_under():
     # A package of the earlier payload format is refused: build it again.
     assert "format 2" in text
     assert "build it again" in text
+
+
+def test_kiosk_doc_covers_the_whole_way_and_its_limits():
+    """Phase 2 backlog E19: a lab administrator works from this page
+    alone, and is told what it does not promise."""
+    text = _read("exam-mode-kiosk.md")
+    for action in ("install", "request", "credential", "precheck", "activate", "uninstall"):
+        assert re.search(rf"linuxlab[-_]exam[-_]mode(\.py)? {action}\b", text), action
+    for command in ("check", "issue --csr", "list", "revoke --workstation"):
+        assert f"manage_node_kiosk_credential {command}" in text, command
+    for name in ("kiosk-ca.key", "kiosk-ca.crt", "kiosk-proxy.token"):
+        assert name in text
+        assert name in _read("backup-restore.md")
+    assert "Not for tests that give marks" in text
+    assert "virtual machine only" in text
+    assert "It does **not** protect against" in text
+    assert "Acceptance checklist on a real workstation" in text
+
+
+def test_the_docs_no_longer_say_that_the_kiosk_level_does_not_exist():
+    for name in ("exam-packages.md", "exam-dossier.md"):
+        text = _read(name)
+        assert "does not exist yet" not in text
+        assert "exam-mode-kiosk.md" in text
 
 
 def test_other_docs_point_at_the_dossier_and_its_key():
