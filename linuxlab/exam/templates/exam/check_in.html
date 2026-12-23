@@ -11,6 +11,16 @@
     <p role="alert">
       Máy này chưa được đăng ký cho ca thi nên không đăng nhập được. Hãy báo giám thị.
     </p>
+    {% if kiosk_problem %}<p>Yêu cầu chế độ thi (kiosk): {{ kiosk_problem }}.</p>{% endif %}
+    {% if kiosk_level %}
+      <p><a href="{% url 'exam-workstation' session_public_id=session.public_id %}">Dành cho giám thị: đăng ký máy này</a></p>
+    {% endif %}
+  {% elif kiosk_problem %}
+    <p role="alert">
+      Ca thi này yêu cầu máy đang ở chế độ thi (kiosk) và máy này chưa đáp ứng nên không đăng nhập
+      được. Hãy báo giám thị (lý do: {{ kiosk_problem }}).
+    </p>
+    <p>Máy: {{ workstation }}</p>
   {% elif state == "planned" %}
     <p>Ca thi chưa mở. Hãy chờ giám thị mở ca rồi tải lại trang này.</p>
   {% elif state == "closed" %}

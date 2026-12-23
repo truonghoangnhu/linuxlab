@@ -119,7 +119,15 @@ def make_teacher(username="giao-vien"):
 class World:
     """One session and the people around it."""
 
-    def __init__(self, *, name="Ca sáng 10A1", paper=None, teacher=None, suffix=""):
+    def __init__(
+        self,
+        *,
+        name="Ca sáng 10A1",
+        paper=None,
+        teacher=None,
+        suffix="",
+        protection_level="supervised",
+    ):
         self.exam_version, self.key = paper or make_paper()
         self.teacher = teacher or make_teacher()
         self.invigilator = Account.objects.create_user(
@@ -127,7 +135,10 @@ class World:
         )
         self.supervisor = Account.objects.create_user(username=f"hieu-truong{suffix}")
         self.session = create_exam_session(
-            exam_version=self.exam_version, name=name, actor=self.teacher
+            exam_version=self.exam_version,
+            name=name,
+            actor=self.teacher,
+            protection_level=protection_level,
         )
         import_roster(self.session, ROSTER, actor=self.teacher)
         assign_session_staff(

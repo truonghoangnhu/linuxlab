@@ -709,8 +709,8 @@ def test_a_session_under_refused_conditions_is_not_opened_from_the_screen(desk, 
     assert response.status_code == 303
     assert _fresh(session).state == ExamSession.State.PLANNED
     page = desk.get(_url("exam-invigilate", session)).content.decode()
-    assert "Ca này chưa mở được" in page
-    assert "không mở ca lấy điểm" in page
+    assert "Ca này không mở được" in page
+    assert "Ca lấy điểm chưa được phép ở bất kỳ mức nào" in page
     assert "Lấy điểm" in page
     assert not ExamEvent.objects.filter(session=session, action="session.opened").exists()
 

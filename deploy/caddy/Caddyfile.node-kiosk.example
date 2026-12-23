@@ -1,0 +1,44 @@
+# Caddy for a Node that runs exam sessions at the kiosk level (Phase 2
+# backlog E19; ADR-019 point 6, ADR-020 point 6). It replaces
+# Caddyfile.node.example on such a Node; the lessons on :8080 are served as
+# before. Steps: docs/operator/exam-mode-kiosk.md.
+#
+# Caddy asks a browser for a client certificate and passes on the
+# fingerprint of the one it presented. LinuxLab decides what the
+# certificate is worth: registered, in force, of this workstation. A
+# browser without one still connects (`verify_if_given`): invigilators and
+# sessions at the supervised level need none.
+#
+# What makes LinuxLab believe the fingerprint is the proxy token: a secret
+# of this Node, in Caddy's environment (a systemd drop-in with
+# EnvironmentFile=) and in /etc/linuxlab/keys/kiosk-proxy.token, never in
+# this file. Both headers are set here on every request, over whatever a
+# browser sent under the same names.
+
+:8080 {
+	reverse_proxy 127.0.0.1:8000 {
+		header_up -X-LinuxLab-Kiosk-Fingerprint
+		header_up -X-LinuxLab-Kiosk-Proxy
+	}
+}
+
+# Replace node.example.invalid with the Node's name on the classroom LAN.
+# Here it must be a name, not an IP address: a browser sends no name when
+# it connects to an address, and Caddy refuses such a request once it asks
+# for client certificates. The same name goes into exam-mode.conf on every
+# workstation and into DJANGO_ALLOWED_HOSTS in node.env.
+#
+# As in Caddyfile.node.example, do not add header_up X-Forwarded-Proto or
+# trusted_proxies.
+node.example.invalid {
+	tls internal {
+		client_auth {
+			mode verify_if_given
+			trusted_ca_cert_file /etc/caddy/linuxlab-kiosk-ca.crt
+		}
+	}
+	reverse_proxy 127.0.0.1:8000 {
+		header_up X-LinuxLab-Kiosk-Fingerprint {http.request.tls.client.fingerprint}
+		header_up X-LinuxLab-Kiosk-Proxy {env.LINUXLAB_KIOSK_PROXY_TOKEN}
+	}
+}

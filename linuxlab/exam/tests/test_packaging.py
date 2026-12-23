@@ -203,7 +203,7 @@ def test_the_export_names_the_session_the_node_and_the_time_lock(planned, teache
 
 @pytest.mark.parametrize(
     ("purpose", "level"),
-    [("graded", "supervised"), ("graded", "kiosk"), ("mock", "kiosk"), ("mock", "")],
+    [("graded", "supervised"), ("graded", "kiosk"), ("mock", "")],
 )
 def test_a_session_whose_conditions_are_refused_does_not_leave_central(
     planned, teacher, purpose, level

@@ -4,17 +4,17 @@ level -- `supervised` or `kiosk` -- set when it is planned and stored
 with it, and the software refuses a graded session at the supervised
 level.
 
-The kiosk level needs the credential of the workstation exam-mode
-profile (ADR-020 point 6, backlog E19). Until that exists no session can
-be planned at it, so a graded session cannot be planned or opened at all
-(Owner decision 1 of ADR-020).
+Since the workstation exam-mode profile exists (backlog E19) a mock is
+also run at the kiosk level; what that level asks of a machine is tested
+in test_kiosk_admission.py. A graded session is refused at every level
+until a later ADR lifts it (ADR-020 point 5, Owner decision 1).
 """
 
 import pytest
 
 from linuxlab.exam.access import issue_access_codes
 from linuxlab.exam.conditions import (
-    AVAILABLE_PROTECTION_LEVELS,
+    AVAILABLE_CONDITIONS,
     SessionConditionsError,
     conditions_problem,
 )
@@ -71,13 +71,22 @@ def test_a_graded_session_is_refused_at_the_supervised_level_and_the_rule_says_w
     assert "ADR-020" in problem
 
 
-@pytest.mark.parametrize("purpose", ["mock", "graded"])
-def test_the_kiosk_level_is_not_available_before_the_exam_mode_profile_exists(purpose):
-    assert AVAILABLE_PROTECTION_LEVELS == {"supervised"}
-    problem = conditions_problem(purpose, "kiosk")
+def test_exactly_the_two_mock_pairs_are_available():
+    assert AVAILABLE_CONDITIONS == {("mock", "supervised"), ("mock", "kiosk")}
+    accepted = {
+        (purpose, level)
+        for purpose in Purpose.values
+        for level in Level.values
+        if conditions_problem(purpose, level) is None
+    }
+    assert accepted == AVAILABLE_CONDITIONS
 
-    assert "kiosk" in problem
-    assert "E19" in problem
+
+def test_a_graded_session_waits_for_a_later_adr_at_the_kiosk_level():
+    problem = conditions_problem("graded", "kiosk")
+
+    assert "graded" in problem
+    assert "later ADR" in problem
 
 
 @pytest.mark.parametrize(
@@ -133,7 +142,6 @@ def test_the_conditions_are_in_the_log_from_its_first_event(exam_version, teache
         {"purpose": "graded"},
         {"purpose": "graded", "protection_level": "supervised"},
         {"purpose": "graded", "protection_level": "kiosk"},
-        {"protection_level": "kiosk"},
         {"purpose": "practice"},
         {"protection_level": "none"},
         {"purpose": None},
@@ -157,40 +165,16 @@ def test_planning_a_graded_session_says_that_it_waits_for_the_kiosk_level(exam_v
         _plan(exam_version, teacher, purpose="graded")
 
 
-# --- the day the kiosk level exists ---------------------------------------------------------------
+# --- the kiosk level --------------------------------------------------------------------------
 
 
-@pytest.fixture
-def kiosk_exists(monkeypatch):
-    """The exam-mode profile of backlog E19 does not exist. These tests
-    pretend it does, for one reason: while a mock at the supervised level
-    is the only pair accepted, a value that is stored cannot be told from
-    a default."""
-    monkeypatch.setattr(
-        "linuxlab.exam.conditions.AVAILABLE_PROTECTION_LEVELS",
-        frozenset({"supervised", "kiosk"}),
-    )
-
-
-@pytest.mark.parametrize(("purpose", "level"), [("graded", "kiosk"), ("mock", "kiosk")])
-def test_the_purpose_and_the_level_given_are_the_ones_stored_and_recorded(
-    exam_version, teacher, kiosk_exists, purpose, level
-):
-    session = _plan(exam_version, teacher, purpose=purpose, protection_level=level)
+def test_the_level_given_is_the_one_stored_and_recorded(exam_version, teacher):
+    session = _plan(exam_version, teacher, purpose="mock", protection_level="kiosk")
 
     stored = ExamSession.objects.get(pk=session.pk)
-    assert (stored.purpose, stored.protection_level) == (purpose, level)
+    assert (stored.purpose, stored.protection_level) == ("mock", "kiosk")
     created = ExamEvent.objects.get(session=session, sequence=1)
-    assert (created.details["purpose"], created.details["protection_level"]) == (purpose, level)
-
-
-def test_even_then_a_graded_session_is_refused_at_the_supervised_level(
-    exam_version, teacher, kiosk_exists
-):
-    with pytest.raises(SessionConditionsError, match="ADR-020 point 5"):
-        _plan(exam_version, teacher, purpose="graded", protection_level="supervised")
-
-    assert not ExamSession.objects.exists()
+    assert (created.details["purpose"], created.details["protection_level"]) == ("mock", "kiosk")
 
 
 # --- opening ----------------------------------------------------------------------------------
@@ -209,7 +193,7 @@ def ready(exam_version, teacher):
 
 @pytest.mark.parametrize(
     ("purpose", "level"),
-    [("graded", "supervised"), ("graded", "kiosk"), ("mock", "kiosk"), ("mock", "none")],
+    [("graded", "supervised"), ("graded", "kiosk"), ("mock", "none")],
 )
 def test_a_session_whose_stored_conditions_are_refused_does_not_open(ready, purpose, level):
     # The guard of ADR-020 point 5 is at the opening itself: it holds

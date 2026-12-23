@@ -436,10 +436,14 @@ def test_a_level_the_node_holds_is_stated_as_it_is_held(world, node_key):
     assert "Mức bảo vệ:    chế độ thi ở máy trạm (kiosk)" in readme
     # What the supervised level means is said of the supervised level only.
     assert "Phần mềm từ chối ca lấy điểm ở mức này" not in readme
-    assert "CẢNH BÁO: phần mềm không tổ chức ca nào" in readme
+    # And no more is said of the kiosk level than the Node can know.
+    assert "không chứng minh máy đã thực sự" in readme
+    assert "CẢNH BÁO" not in readme
     problems = _problems(archive, trusted_public_key=raw_public(node_key))
+    # The level itself is one a session runs under. What gives the changed
+    # row away is that the session's own log says otherwise.
     assert len(problems) == 1
-    assert "E19" in problems[0]
+    assert problems[0].startswith("events.json: event 1 (session.created) records")
 
 
 def _verified_offline(archive, node_key, django_db_blocker):
@@ -808,7 +812,6 @@ def _conditions(**values):
     [
         {"purpose": "graded", "protection_level": "supervised"},
         {"purpose": "graded", "protection_level": "kiosk"},
-        {"purpose": "mock", "protection_level": "kiosk"},
         {"purpose": None, "protection_level": None},
         {"purpose": "mock", "protection_level": "high"},
         {"purpose": "mock"},
@@ -942,7 +945,7 @@ def test_a_log_that_recorded_other_conditions_than_the_manifest_states_is_a_prob
 
 
 @pytest.mark.parametrize(
-    ("purpose", "level"), [("graded", "supervised"), ("mock", "kiosk"), ("graded", "kiosk")]
+    ("purpose", "level"), [("graded", "supervised"), ("graded", "kiosk")]
 )
 def test_a_refused_pair_is_a_problem_also_when_the_log_and_the_manifest_agree(
     verified, purpose, level

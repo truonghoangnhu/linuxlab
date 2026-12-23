@@ -12,6 +12,12 @@ it stands, a second sign-in is refused, right code or not. Going on at
 another machine takes the invigilator's word
 (linuxlab.exam.invigilation.allow_move), after which the candidate signs
 in once more and the client that was left is refused.
+
+In a session at the kiosk level the machine comes first (backlog E19;
+ADR-020 points 4 and 6): without a valid kiosk credential of its own it
+signs nobody in and gets no answer about a code, and a client whose
+machine stops meeting the level is refused from then on. What was saved
+before stays saved.
 """
 
 import datetime
@@ -25,6 +31,7 @@ from django.utils import timezone
 
 from linuxlab.exam.attempts import ensure_attempt
 from linuxlab.exam.events import SYSTEM_ACTOR, record_event
+from linuxlab.exam.kiosk import KioskRefused, credential_evidence, session_problem
 from linuxlab.exam.models import ExamCandidate, ExamSession
 from linuxlab.exam.sessions import SessionStateError, acting_role
 from linuxlab.exam.signals import contact_made
@@ -153,7 +160,29 @@ def _is_open(session):
     return state == ExamSession.State.OPEN
 
 
-def sign_in_candidate(session, candidate_number, access_code, *, workstation=""):
+def _require_kiosk(session, workstation, kiosk, *, asked_for, target, noted):
+    """KioskRefused unless the machine meets the session's level. Each
+    refusal is written to the event log, with what kind of problem it is,
+    unless the caller has `noted` this very reason already."""
+    reason = session_problem(session, workstation, kiosk)
+    if not reason:
+        return
+    refused = KioskRefused(reason)
+    if reason != noted:
+        record_event(
+            session,
+            actor=SYSTEM_ACTOR,
+            action="kiosk.refused",
+            target=target,
+            workstation=workstation,
+            details={"request": asked_for, "reason": reason, "category": refused.category},
+        )
+    raise refused
+
+
+def sign_in_candidate(
+    session, candidate_number, access_code, *, workstation="", kiosk=None, noted=""
+):
     """Check a candidate's credential for this session and return the
     candidate, or raise SignInRefused. A success is written to the event
     log, and so is the moment a candidate gets locked. The first success
@@ -165,11 +194,25 @@ def sign_in_candidate(session, candidate_number, access_code, *, workstation="")
     shows both to signed_in_candidate() on every later request; nothing
     here knows about browsers. While a client stands, the right code is
     refused as "already_signed_in" and the refusal is recorded.
+
+    `kiosk` is what the request proved about the machine's kiosk
+    credential (linuxlab.exam.kiosk.Presented). A session at the kiosk
+    level refuses a machine without a valid one -- KioskRefused, recorded
+    unless `noted` is that reason -- before it looks at the number or the
+    code. A supervised session does not look at it.
     """
     number = _text(candidate_number)
     code = _text(access_code)
     if not _is_open(session):
         raise SignInRefused(REFUSED_NOT_OPEN)
+    _require_kiosk(
+        session,
+        workstation,
+        kiosk,
+        asked_for="sign_in",
+        target=("session", session.public_id),
+        noted=noted,
+    )
 
     refusal = None
     with transaction.atomic():
@@ -232,6 +275,7 @@ def sign_in_candidate(session, candidate_number, access_code, *, workstation="")
                     action="candidate.signed_in",
                     target=("candidate", candidate.public_id),
                     workstation=workstation,
+                    details=credential_evidence(session, kiosk),
                 )
                 changed = contact_made(locked_session, candidate, now)
                 candidate.save(
@@ -271,7 +315,14 @@ def _same_client(candidate, client_id):
 
 
 def signed_in_candidate(
-    session, candidate_public_id, client_id, *, workstation="", asked_for="page"
+    session,
+    candidate_public_id,
+    client_id,
+    *,
+    workstation="",
+    asked_for="page",
+    kiosk=None,
+    noted="",
 ):
     """The candidate a server-side session says is signed in, if that is
     still true: the candidate is on this session's roster, the session is
@@ -283,6 +334,10 @@ def signed_in_candidate(
     came from and what it asked for -- a "page", or to do something to the
     attempt: ClientRevoked. Every call records; not asking again for a
     page that only repeats itself is up to the caller.
+
+    In a session at the kiosk level the machine has to meet the level on
+    every request, as at the sign-in: KioskRefused otherwise, recorded
+    unless `noted` is that reason. The attempt itself is not touched.
     """
     if candidate_public_id is None or not _is_open(session):
         return None
@@ -299,4 +354,12 @@ def signed_in_candidate(
             details={"request": asked_for},
         )
         raise ClientRevoked
+    _require_kiosk(
+        session,
+        workstation,
+        kiosk,
+        asked_for=asked_for,
+        target=("candidate", candidate.public_id),
+        noted=noted,
+    )
     return candidate
