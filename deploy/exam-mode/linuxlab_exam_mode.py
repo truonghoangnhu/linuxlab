@@ -21,9 +21,11 @@ systemd units and udev rules beside this file.
 Every change to the running system is either kept under /run, so that a
 reboot forgets it, or written to the state file first, so that
 deactivate can undo it. That record goes away last, once the machine is
-seen to be back to normal. Exam mode ends by itself at a set time: a machine
-is never locked for good. docs/operator/exam-mode-kiosk.md is the
-operator's guide; the limits of all this are stated there.
+seen to be back to normal. What only has the name of something of exam
+mode, and is not known to be exam mode's, is left alone. Exam mode ends by
+itself at a set time: a machine is never locked for good.
+docs/operator/exam-mode-kiosk.md is the operator's guide; the limits of all
+this are stated there.
 """
 
 import argparse
@@ -89,6 +91,7 @@ SYSRQ = Path("/proc/sys/kernel/sysrq")
 FOREGROUND = Path("/sys/class/tty/tty0/active")
 MOUNTS = Path("/proc/self/mountinfo")
 LOCK = Path("/run/linuxlab-exam.lock")
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 
 TARGET = "linuxlab-exam.target"
 KIOSK_UNIT = "linuxlab-exam-kiosk.service"
@@ -103,6 +106,8 @@ EXAM_UNITS = (
     TARGET,
 )
 TABLE = "linuxlab_exam"
+# In the table itself, for the case that every record of it is lost.
+MARK = 'comment "LinuxLab exam mode"'
 
 # How long, in seconds, the way back waits before it says that it failed.
 KIOSK_PATIENCE = 15
@@ -196,13 +201,21 @@ def write_file(path, content, mode=0o644, owner=None):
         raise
 
 
-def read_json(path):
+def read_json(path, makes_sense=lambda value: True):
     try:
-        return json.loads(path.read_text())
+        value = json.loads(path.read_text())
+        if not makes_sense(value):
+            raise ValueError("this is not what exam mode writes there")
+        return value
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
         raise ExamModeError(f"cannot read {path}: {exc}") from exc
+
+
+def is_damaged(exc):
+    """Whether a file was read and is of no use, or could not be read."""
+    return isinstance(exc.__cause__, ValueError)
 
 
 def remove(path):
@@ -242,10 +255,13 @@ class Steps:
         self.failed = []
 
     def take(self, name, action, *arguments):
+        """Whether it worked."""
         try:
             action(*arguments)
         except (ExamModeError, OSError) as exc:
             self.failed.append(f"{name}: {exc}")
+            return False
+        return True
 
     def check(self):
         """Nothing after this happens unless everything before it did."""
@@ -362,7 +378,7 @@ def firewall_rules(config):
     # Created, removed and created again in one transaction: whatever was
     # there before, afterwards there is exactly this.
     return (
-        f"table inet {TABLE} {{}}\ndelete table inet {TABLE}\ntable inet {TABLE} {{\n"
+        f"table inet {TABLE} {{}}\ndelete table inet {TABLE}\ntable inet {TABLE} {{\n\t{MARK}\n"
         + chain("input", incoming)
         + chain("output", outgoing)
         + chain("forward", [])
@@ -374,6 +390,26 @@ def apply_firewall(config):
     run("nft", "-f", "-", stdin=firewall_rules(config))
     RUN.mkdir(mode=0o700, exist_ok=True)
     write_file(FIREWALL_SEEN, run("nft", "list", "table", "inet", TABLE).stdout, 0o600)
+
+
+def loaded_table():
+    """The table of that name as nft shows it, "" when there is none."""
+    listed = run("nft", "list", "table", "inet", TABLE, check=False)
+    if listed.returncode == 0:
+        return listed.stdout
+    said = listed.stderr.strip()
+    if said and "No such file" not in said:
+        raise ExamModeError(f"nft failed: {said[:500]}")
+    return ""
+
+
+def is_exam_firewall(table):
+    """By its mark, or as it was right after exam mode loaded it."""
+    if MARK in table:
+        return True
+    with contextlib.suppress(OSError):
+        return table != "" and table == FIREWALL_SEEN.read_text()
+    return False
 
 
 def firewall_problem():
@@ -711,11 +747,34 @@ def browser_command(config, session):
 
 def load_state():
     """The persistent state of an activation, or None."""
-    return read_json(STATE)
+
+    def makes_sense(state):
+        try:
+            for name in ("activated_at", "expires_at"):
+                datetime.datetime.fromisoformat(state[name])
+            return (
+                isinstance(state["session"], str)
+                and isinstance(state["default_target"], str | None)
+                and isinstance(state["units"], list)
+            )
+        except (KeyError, TypeError, ValueError):
+            return False
+
+    return read_json(STATE, makes_sense)
 
 
 def save_state(state):
     write_file(STATE, json.dumps(state, indent=1) + "\n", 0o600)
+
+
+def note(state, **changes):
+    """Bring the state file up to date on the way. A full disk must not
+    keep the machine locked, so that a failure is only told."""
+    state.update(changes)
+    try:
+        save_state(state)
+    except OSError as exc:
+        print(f"exam mode: cannot write {STATE}: {exc}", flush=True)
 
 
 def is_expired(state, now=None):
@@ -798,6 +857,11 @@ def precheck(config, session, *, close_sessions=False):
         problems.append(
             f"there is a firewall table inet {TABLE} already: exam mode would take its place"
         )
+    if os.path.lexists(UDEV_RULES):
+        problems.append(f"there is a file {UDEV_RULES} already: exam mode would write over it")
+    trace = next(traces(), None)
+    if trace:
+        problems.append(f"exam mode did not end completely ({trace}): run 'deactivate' first")
     if DEFAULT_TARGET.exists() and not DEFAULT_TARGET.is_symlink():
         problems.append(f"{DEFAULT_TARGET} is not a link: exam mode could not put it back")
     if not close_sessions:
@@ -836,6 +900,8 @@ def activate(config, session, hours, *, close_sessions=False):
             "display": connected_displays()[0],
             "default_target": os.readlink(DEFAULT_TARGET) if DEFAULT_TARGET.is_symlink() else None,
             "units": running_units(),
+            "start": this_start(),
+            "held": look(),
         }
     )
     try:
@@ -861,24 +927,84 @@ def point_default_target(link):
     temporary.replace(DEFAULT_TARGET)
 
 
-def remember_once():
-    """What this boot looked like before exam mode touched it. Under
-    /run: after a reboot the kernel starts from its defaults again."""
-    if SAVED.exists():
-        return
-    RUN.mkdir(mode=0o700, exist_ok=True)
-    kept_out = []
+def this_start():
+    """Which start of the machine this is, "" when the kernel does not
+    tell."""
+    try:
+        return BOOT_ID.read_text().strip()
+    except OSError:
+        return ""
+
+
+def look():
+    """The record of what exam mode holds on the running system: an entry
+    for everything that will have to be undone, with how it is before.
+    What is masked already is not exam mode's to unmask."""
+    devices = {}
     for path in usb_devices():
         with contextlib.suppress(FileNotFoundError):
-            if (path / "authorized").read_text().strip() == "0":
-                kept_out.append(path.name)
-    saved = {
+            devices[path.name] = (path / "authorized").read_text().strip()
+    return {
         "sysrq": SYSRQ.read_text().strip(),
-        "usb_hosts": {str(path): path.read_text().strip() for path in usb_hosts()},
-        "usb_kept_out": kept_out,
+        "usb": {
+            "hosts": {path.parent.name: path.read_text().strip() for path in usb_hosts()},
+            "devices": devices,
+        },
+        "displays": True,
         "masked": [unit for unit in MASKED if not os.path.lexists(RUNTIME_MASKS / unit)],
+        "udev_rules": digest((VAR / "udev.rules").read_bytes()),
+        "firewall": True,
     }
-    write_file(SAVED, json.dumps(saved), 0o600)
+
+
+def is_a_record(held):
+    """Of any use, also when some of it is undone already."""
+    try:
+        usb = held.get("usb", {"hosts": {}, "devices": {}})
+        texts = [
+            held.get("sysrq", ""),
+            held.get("udev_rules", ""),
+            *held.get("masked", []),
+            *usb["hosts"].values(),
+            *usb["devices"].values(),
+        ]
+    except (AttributeError, KeyError, TypeError):
+        return False
+    return all(isinstance(text, str) for text in texts)
+
+
+def read_saved():
+    """The record of this start, None when there is none of any use.
+    Under /run: after a reboot the kernel starts from its defaults again."""
+    try:
+        return read_json(SAVED, is_a_record)
+    except ExamModeError as exc:
+        if not is_damaged(exc):
+            raise
+        print(f"exam mode: {exc}", flush=True)
+        return None
+
+
+def copy_in(state):
+    """The same record in the state file, None unless it is of this start."""
+    start = this_start()
+    if state and start and state.get("start") == start and is_a_record(state.get("held")):
+        return state["held"]
+    return None
+
+
+def remember(state):
+    """Write the record, in both places, and return it. An entry that is
+    there stays as it is: by now this is the locked machine, not the one
+    before."""
+    saved = read_saved()
+    known = copy_in(state) if saved is None else saved
+    held = {**look(), **(known or {})}
+    if held != saved:
+        write_file(SAVED, json.dumps(held), 0o600)
+    if held != copy_in(state):
+        note(state, start=this_start(), held=held)
+    return held
 
 
 def apply(config, state):
@@ -887,12 +1013,14 @@ def apply(config, state):
     the network."""
     RUN.mkdir(mode=0o700, exist_ok=True)
     apply_firewall(config)
-    remember_once()
+    held = remember(state)
     SYSRQ.write_text("0")
     for switch in usb_hosts():
         switch.write_text("0")
     for path in usb_devices():
-        judge_usb(path, config)
+        # Not in either, if the administrator kept it out.
+        if held["usb"]["devices"].get(path.name) != "0":
+            judge_usb(path, config)
     write_file(UDEV_RULES, (VAR / "udev.rules").read_text())
     run("udevadm", "control", "--reload")
     run("systemctl", "mask", "--runtime", *MASKED)
@@ -1106,6 +1234,49 @@ def withdraw_credential():
 # --- turning it off -------------------------------------------------------------------------
 
 
+# Nothing to end, and why.
+OFF = {"never on": "it has never been on", "ended": "the last one ended completely"}
+
+
+def traces():
+    """What shows, without any record, that exam mode is on or did not end.
+    Not a mask or a udev rule: that may be the administrator's, and keeps
+    nobody out."""
+    if starts_in_exam_mode():
+        yield f"the machine starts in {TARGET}"
+    if RUN.exists():
+        yield f"there is a {RUN}"
+    for unit in EXAM_UNITS:
+        if is_active(unit):
+            yield f"{unit} is running"
+    if shutil.which("nft") and is_exam_firewall(loaded_table()):
+        yield "its firewall is loaded"
+
+
+def find_condition():
+    """Where the machine stands, and the state file:
+
+    never on, ended     nothing to undo
+    on, ending          as the state file says
+    damaged             there is a state file, and it is of no use
+    lost                there is none, and yet the machine is not normal"""
+    try:
+        state = load_state()
+    except ExamModeError as exc:
+        if not is_damaged(exc):
+            raise
+        print(f"exam mode: {exc}", flush=True)
+        return "damaged", None
+    if state is not None:
+        return "ending" if state.get("ending") else "on", state
+    trace = next(traces(), None)
+    if trace:
+        print(f"exam mode: {STATE} is gone, but {trace}", flush=True)
+        return "lost", None
+    # Written by every activation, and taken away by 'uninstall' only.
+    return "ended" if POLICY.exists() else "never on", None
+
+
 def deactivate():
     """Undo everything, safe to repeat, in stages: a stage begins only
     when the one before is done, and within one every step is tried.
@@ -1120,23 +1291,20 @@ def deactivate():
 
     Only then is forgotten what it takes to go back. ExamModeError names
     what failed; the timer, as long as it runs, and whoever calls this
-    again start over with the same record."""
-    try:
-        state = load_state()
-    except ExamModeError as exc:
-        if not isinstance(exc.__cause__, ValueError):
-            raise
-        # Damaged. The machine still gets out, by the defaults.
-        print(f"exam mode: {exc}", flush=True)
-        state = None
-    if state is not None and not state.get("ending"):
+    again start over with the same record, less what is undone by then.
+
+    Without a record the machine still gets out, by the defaults and by
+    what is unmistakably exam mode's. Where there is nothing to end, not
+    the least is changed: what has the names of exam mode there is the
+    administrator's."""
+    condition, state = find_condition()
+    if condition in OFF:
+        print(f"nothing was changed: {OFF[condition]}")
+        return
+    if condition == "on":
         # From here on the timer finishes this, should it fail, instead of
-        # putting the rules back. A full disk must not keep the machine
-        # locked, so this one failure is only told.
-        try:
-            save_state({**state, "ending": True})
-        except OSError as exc:
-            print(f"exam mode: cannot note that it is ending: {exc}", flush=True)
+        # putting the rules back.
+        note(state, ending=True)
     steps = Steps("not everything could be restored; run 'deactivate' again")
 
     steps.take("default target", restore_default_target, state)
@@ -1144,7 +1312,7 @@ def deactivate():
     steps.take("credential in use", withdraw_credential)
     steps.check()
 
-    lift_rules(steps)
+    lift_rules(state, steps)
     steps.check()
 
     steps.take("normal target", return_to_normal, state)
@@ -1152,14 +1320,19 @@ def deactivate():
 
     if state is not None:
         steps.take("services", start_again, state["units"], steps)
+    else:
+        print("exam mode: which services ran before is not known: a restart starts the enabled ones")
     steps.check()
 
     # Cosmetic, and an error for a unit that is not loaded.
     run("systemctl", "reset-failed", *EXAM_UNITS, VERIFY_UNIT, check=False)
-    steps.take(str(RUN), remove, RUN)
-    steps.check()
-    steps.take(str(STATE), remove, STATE)
-    steps.check()
+    # A state file that could not be brought up to date says that the rules
+    # still are to be lifted. Never leave it behind without the record
+    # under /run, which knows better.
+    outdated = state is not None and copy_in(load_state())
+    for path in (STATE, RUN) if outdated else (RUN, STATE):
+        steps.take(str(path), remove, path)
+        steps.check()
 
 
 def starts_in_exam_mode():
@@ -1167,33 +1340,64 @@ def starts_in_exam_mode():
 
 
 def restore_default_target(state):
-    if state is not None:
-        point_default_target(state["default_target"])
-    elif starts_in_exam_mode():
-        # Its record is lost: the distribution's own default.
-        point_default_target(None)
+    if not starts_in_exam_mode():
+        return  # Done, or changed by the administrator since.
+    if state is None:
+        print("exam mode: the default target of before is not known: now the distribution's own")
+    point_default_target(state["default_target"] if state is not None else None)
 
 
-def lift_rules(steps):
-    saved = {}
-    steps.take("record of this start", lambda: saved.update(read_json(SAVED) or {}))
-    steps.take("udev rules", remove, UDEV_RULES)
+def lift_rules(state, steps):
+    """Undo what exam mode holds by the record, each thing once: what is
+    found in its place later is not exam mode's."""
+    held = None
+
+    def read_record():
+        nonlocal held
+        held = copy_in(state)
+        saved = read_saved()
+        if saved is not None:
+            held = saved
+
+    steps.take("record of this start", read_record)
+    recorded = held is not None
+    if not recorded:
+        # These tell by themselves whose they are, and a mask does not.
+        held = {"udev_rules": "", "firewall": True}
+        if state is None or RUN.exists():
+            masked = [unit for unit in MASKED if os.path.lexists(RUNTIME_MASKS / unit)]
+            print(
+                "exam mode: no record tells what this machine was like before. What may be the"
+                " administrator's is left as it is: SysRq, USB, other displays, masked units"
+                f" ({', '.join(masked) or 'none'}). A restart undoes what of it was exam mode's.",
+                flush=True,
+            )
+
+    def lift(name, *actions):
+        done = [steps.take(*action) for action in actions]
+        if recorded and all(done):
+            del held[name]
+            try:
+                write_file(SAVED, json.dumps(held), 0o600)
+            except OSError as exc:
+                print(f"exam mode: cannot write {SAVED}: {exc}", flush=True)
+            if state is not None:
+                note(state, start=this_start(), held=held)
+
+    if "udev_rules" in held:
+        lift("udev_rules", ("udev rules", remove_udev_rules, held["udev_rules"]))
     steps.take("udev", run, "udevadm", "control", "--reload")
-    masked = saved.get("masked", MASKED)
-    if masked:
-        steps.take("masked units", run, "systemctl", "unmask", "--runtime", *masked)
-    if saved:
-        steps.take("sysrq", SYSRQ.write_text, saved["sysrq"])
-        for path in usb_hosts():
-            if str(path) in saved["usb_hosts"]:
-                steps.take(str(path), path.write_text, saved["usb_hosts"][str(path)])
-        for path in usb_devices():
-            if path.name not in saved["usb_kept_out"]:
-                steps.take(path.name, release_usb, path)
-        for name, path in connectors().items():
-            steps.take(name, path.write_text, "detect")
+    if "masked" in held:
+        lift("masked", ("masked units", unmask, held["masked"]))
+    if "sysrq" in held:
+        lift("sysrq", ("sysrq", SYSRQ.write_text, held["sysrq"]))
+    if "usb" in held:
+        lift("usb", *release_usb(held["usb"]))
+    if "displays" in held:
+        lift("displays", *((name, at.write_text, "detect") for name, at in connectors().items()))
     steps.take("daemon-reload", run, "systemctl", "daemon-reload")
-    steps.take("firewall", remove_firewall)
+    if "firewall" in held:
+        lift("firewall", ("firewall", remove_firewall))
 
 
 def return_to_normal(state):
@@ -1255,15 +1459,49 @@ def start_unit(unit):
         raise ExamModeError("it was started and does not run")
 
 
-def release_usb(path):
+def release_usb(before):
+    """The steps to it. A device that came during the exam is let in where
+    a new one was let in before."""
+    for switch in usb_hosts():
+        host = switch.parent.name
+        if host in before["hosts"]:
+            yield host, switch.write_text, before["hosts"][host]
+    for path in usb_devices():
+        host = f"usb{path.name.split('-')[0]}"
+        if before["devices"].get(path.name, before["hosts"].get(host)) == "1":
+            yield path.name, let_in, path
+
+
+def let_in(path):
     switch = path / "authorized"
     with contextlib.suppress(FileNotFoundError):
         if switch.read_text().strip() == "0":
             switch.write_text("1")
 
 
+def unmask(units):
+    if units:
+        run("systemctl", "unmask", "--runtime", *units)
+
+
+def remove_udev_rules(written):
+    """Only what exam mode wrote: by the record, or as the profile has it."""
+    ours = {written}
+    with contextlib.suppress(OSError):
+        ours.add(digest((VAR / "udev.rules").read_bytes()))
+    if is_ours(UDEV_RULES, ours):
+        remove(UDEV_RULES)
+    elif os.path.lexists(UDEV_RULES):
+        print(f"kept, because exam mode did not write it: {UDEV_RULES}", flush=True)
+
+
 def remove_firewall():
-    run("nft", "-f", "-", stdin=f"table inet {TABLE} {{}}\ndelete table inet {TABLE}\n")
+    """Only the table that exam mode loaded, whatever became of its rules."""
+    table = loaded_table()
+    if is_exam_firewall(table):
+        run("nft", "-f", "-", stdin=f"table inet {TABLE} {{}}\ndelete table inet {TABLE}\n")
+    elif table:
+        print(f"kept, because exam mode did not load it: table inet {TABLE}", flush=True)
 
 
 # --- the exit console -----------------------------------------------------------------------
@@ -1329,7 +1567,7 @@ def installed_files():
 
 
 def refuse_while_active():
-    if load_state() is not None or starts_in_exam_mode() or is_active(TARGET):
+    if load_state() is not None or RUN.exists() or starts_in_exam_mode() or is_active(TARGET):
         raise ExamModeError("exam mode is active: run 'deactivate' first")
 
 
@@ -1542,13 +1780,16 @@ def remove_if_empty(path):
 
 def print_status():
     config = load_config()
-    state = load_state()
-    if state is None:
-        print(f"{config.label}: exam mode is off")
+    condition, state = find_condition()
+    if condition in OFF:
+        print(f"{config.label}: exam mode is off ({OFF[condition]})")
         problem = credential_problem(config)
         print(f"credential: {problem or 'OK'}")
         return 0
-    if state.get("ending"):
+    if state is None:
+        print(f"{config.label}: the record of exam mode is {condition}: run 'deactivate'")
+        return 1
+    if condition == "ending":
         print(f"{config.label}: exam mode did not end completely: run 'deactivate'")
         return 1
     print(f"{config.label}: exam mode is on for session {state['session']}")

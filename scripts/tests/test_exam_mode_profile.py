@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import types
+import uuid
 from pathlib import Path
 
 import pytest
@@ -37,6 +38,9 @@ label = m01
 [exam-mode]
 """
 HID, HUB, STORAGE, NETWORK = 0x03, 0x09, 0x08, 0x02
+# The administrator's, under the names that exam mode uses.
+OTHER_TABLE = "table inet linuxlab_exam {\n\tchain mine {\n\t}\n}\n"
+OTHER_RULE = 'ACTION=="add", SUBSYSTEM=="usb", TAG+="mine"\n'
 real_rmtree = shutil.rmtree
 
 
@@ -58,7 +62,8 @@ class Machine:
     and commands that are written down. What systemd, logind and the user
     database would do is imitated as far as the tool looks at it. `answers`
     maps the beginning of a command line to (exit status, output): such a
-    command says so and does nothing."""
+    command says so and does nothing. `firewall` is the table of exam
+    mode's name as nft shows it, or False."""
 
     EXAM = frozenset(
         {
@@ -84,6 +89,7 @@ class Machine:
         self.kiosk_processes = False
         self.users = set()
         self.firewall = False
+        self.masks = root / "root/run/systemd/system"
         self.now = 1000.0
         self.interrupt_at = None
 
@@ -112,6 +118,14 @@ class Machine:
             self.active -= set(units)
             if "linuxlab-exam-kiosk.service" in units:
                 self.kiosk_processes = self.outlives
+        elif action == "mask":
+            self.masks.mkdir(parents=True, exist_ok=True)
+            for unit in units:
+                if not (self.masks / unit).is_symlink():
+                    (self.masks / unit).symlink_to("/dev/null")
+        elif action == "unmask":
+            for unit in units:
+                (self.masks / unit).unlink(missing_ok=True)
         elif action == "get-default":
             link = self.root / "root/etc/systemd/system/default.target"
             return 0, link.readlink().name if link.is_symlink() else "graphical.target"
@@ -127,8 +141,9 @@ class Machine:
             self.kiosk_processes = False
         if name == "nft":
             if arguments[0] == "list":
-                return (0, "the table") if self.firewall else (1, "")
-            self.firewall = stdin.count("table inet linuxlab_exam {") > 1
+                return (0, self.firewall) if self.firewall else (1, "No such file or directory")
+            _, _, loaded = stdin.partition("delete table inet linuxlab_exam\n")
+            self.firewall = loaded or False
         if name == "useradd":
             self.users.add(arguments[-1])
         if name == "userdel":
@@ -154,7 +169,7 @@ class Machine:
         status, output = answers[-1] if answers else self.act(command, stdin)
         if check and status:
             raise self.error(f"{command[0]} failed: {output}")
-        return subprocess.CompletedProcess(command, status, output, "")
+        return subprocess.CompletedProcess(command, status, output, output if status else "")
 
     def usb(self, name, *classes, identity="1234:5678", authorized="1"):
         path = self.root / "sys/usb" / name
@@ -216,6 +231,8 @@ def machine(tool, tmp_path, monkeypatch):
     for path, text in ((tool.SYSRQ, "176\n"), (tool.FOREGROUND, "tty7\n"), (tool.MOUNTS, "")):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
+    machine.switch_on = lambda: tool.write_file(tool.BOOT_ID, f"{uuid.uuid4()}\n")
+    machine.switch_on()
     (tmp_path / "root/run").mkdir(exist_ok=True)
     (tmp_path / "root/etc/systemd/system").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(tool.shutil, "which", lambda name: f"/usr/bin/{name}")
@@ -305,6 +322,12 @@ def test_time_servers_and_ipv6_are_exceptions_only_when_configured(tool):
     assert "ip daddr 10.0.2.3 udp dport 123 accept" in rules
     assert "nd-neighbor-solicit" in rules
     assert "icmp" not in tool.firewall_rules(tool.Config(CONFIG))
+
+
+def test_the_firewall_table_says_whose_it_is(tool, config):
+    """Of the table, not of a rule: it is there also after a flush."""
+    _, _, loaded = tool.firewall_rules(config).partition("delete table inet linuxlab_exam\n")
+    assert loaded.startswith('table inet linuxlab_exam {\n\tcomment "LinuxLab exam mode"\n')
 
 
 def test_a_firewall_that_is_gone_or_changed_is_noticed(tool, machine, config):
@@ -788,12 +811,13 @@ def assert_everyday_machine(tool, machine):
     assert "ssh.service" in machine.active
     assert not machine.kiosk_processes
     assert not machine.firewall
-    assert machine.host.read_text() == "1"
-    assert (machine.stick / "authorized").read_text() == "1"
+    assert machine.host.read_text().strip() == "1"
+    assert (machine.stick / "authorized").read_text().strip() == "1"
     assert (machine.kept_out / "authorized").read_text().strip() == "0"
     assert machine.other_screen.read_text() == "detect"
-    assert tool.SYSRQ.read_text() == "176"
+    assert tool.SYSRQ.read_text().strip() == "176"
     assert active_default(tool) == "/lib/systemd/system/graphical.target"
+    assert not list(machine.masks.glob("*"))
     for path in (tool.STATE, tool.RUN, tool.UDEV_RULES, tool.KIOSK_RUN / "pki"):
         assert not path.exists(), path
 
@@ -901,7 +925,7 @@ def test_a_deactivation_interrupted_at_any_command_is_finished_by_running_it_aga
 def switch_off_and_on(tool, machine):
     """/run is empty, the kernel starts from its defaults, and systemd
     from the default target."""
-    for path in (tool.RUN, tool.KIOSK_RUN):
+    for path in (tool.RUN, tool.KIOSK_RUN, machine.masks):
         real_rmtree(path, ignore_errors=True)
     tool.UDEV_RULES.unlink(missing_ok=True)
     tool.SYSRQ.write_text("176")
@@ -909,6 +933,7 @@ def switch_off_and_on(tool, machine):
     (machine.stick / "authorized").write_text("1")
     machine.other_screen.write_text("detect")
     machine.firewall = machine.kiosk_processes = False
+    machine.switch_on()
     machine.systemctl("isolate", active_default(tool).rsplit("/", 1)[1])
     if "graphical.target" in machine.active:
         machine.active.add("ssh.service")
@@ -1056,6 +1081,620 @@ def test_a_remote_access_service_removed_meanwhile_does_not_keep_exam_mode_on(to
     active.answers["systemctl start"] = (5, "Unit ssh.service not found")
     tool.deactivate()
     assert tool.load_state() is None
+
+
+# --- what is the administrator's under the names of exam mode --------------------------------
+
+
+def mask(machine, unit="ctrl-alt-del.target"):
+    machine.systemctl("mask", "--runtime", unit)
+    return machine.masks / unit
+
+
+def administrators_own(tool, machine):
+    """The administrator puts something under every name that exam mode
+    uses on the running system. Returns whether all of it is there."""
+    masks = [mask(machine, unit) for unit in tool.MASKED]
+    tool.write_file(tool.UDEV_RULES, OTHER_RULE)
+    machine.firewall = OTHER_TABLE
+
+    def is_there():
+        return (
+            all(path.is_symlink() for path in masks)
+            and tool.UDEV_RULES.read_text() == OTHER_RULE
+            and machine.firewall == OTHER_TABLE
+        )
+
+    return is_there
+
+
+def start_exam_mode(tool, config, machine):
+    machine.active |= {"graphical.target", "ssh.service"}
+    machine.screen.write_text("connected")
+    machine.other_screen.write_text("disconnected")
+    tool.activate(config, SESSION, 2)
+    tool.apply(config, tool.load_state())
+
+
+def test_a_mask_from_before_the_exam_is_still_there_however_often_it_is_ended(
+    tool, ready, config
+):
+    masked = mask(ready)
+    start_exam_mode(tool, config, ready)
+    for _ in range(3):
+        tool.deactivate()
+        assert masked.is_symlink()
+        assert not (ready.masks / "autovt@.service").is_symlink()
+
+
+def test_a_udev_rule_made_after_the_exam_is_not_taken_away(tool, active):
+    tool.deactivate()
+    tool.write_file(tool.UDEV_RULES, OTHER_RULE)
+    for _ in range(3):
+        tool.deactivate()
+        assert tool.UDEV_RULES.read_text() == OTHER_RULE
+
+
+def test_a_firewall_table_on_a_machine_without_exam_mode_is_not_taken_away(tool, ready):
+    ready.firewall = OTHER_TABLE
+    for _ in range(3):
+        tool.deactivate()
+        assert ready.firewall == OTHER_TABLE
+
+
+@pytest.mark.parametrize("before", ["never been on", "ended completely"])
+def test_where_there_is_nothing_to_end_nothing_is_changed(tool, ready, config, capsys, before):
+    if before == "ended completely":
+        start_exam_mode(tool, config, ready)
+        tool.deactivate()
+    own = administrators_own(tool, ready)
+    # Byte for byte what the profile has, and still not put there by it.
+    tool.write_file(tool.UDEV_RULES.with_name("71-copy.rules"), "rules")
+    tool.point_default_target("/lib/systemd/system/multi-user.target")
+    tool.SYSRQ.write_text("1")
+    ready.host.write_text("0")
+    ready.active = {"multi-user.target", "theirs.service"}
+    # Somebody uses the account for something else.
+    ready.kiosk_processes = True
+    was = _everything(ready.root)
+    ready.commands.clear()
+
+    for _ in range(3):
+        capsys.readouterr()
+        tool.deactivate()
+        assert before in capsys.readouterr().out
+
+    assert own()
+    assert _everything(ready.root) == was
+    assert ready.active == {"multi-user.target", "theirs.service"}
+    assert ready.kiosk_processes
+    # It was only asked, and nothing was told to do anything.
+    assert {line.split()[1] for line in ready.commands} == {"is-active", "list"}
+
+
+def test_what_the_administrator_has_lasts_through_many_exams(tool, ready, config):
+    for unit in (*tool.MASKED, *tool.MASKED):
+        masked = mask(ready, unit)
+        start_exam_mode(tool, config, ready)
+        assert {path.name for path in ready.masks.iterdir()} == set(tool.MASKED)
+        tool.deactivate()
+        assert list(ready.masks.iterdir()) == [masked]
+
+        own = administrators_own(tool, ready)
+        tool.deactivate()
+        tool.deactivate()
+        assert own()
+        assert tool.load_state() is None
+        assert not tool.RUN.exists()
+
+        real_rmtree(ready.masks)
+        tool.UDEV_RULES.unlink()
+        ready.firewall = False
+
+
+@pytest.mark.parametrize(
+    "stage", ["the default target", "the normal target", "remote access"]
+)
+def test_a_rule_is_lifted_only_once_when_a_later_stage_fails(tool, active, stage):
+    """However often it takes to finish: what is there under the same name
+    since then is not exam mode's."""
+    active.answers[STAGES[stage]] = (1, "Transport endpoint is not connected")
+    with pytest.raises(tool.ExamModeError, match="Transport endpoint"):
+        tool.deactivate()
+    own = administrators_own(tool, active)
+    tool.SYSRQ.write_text("1")
+    active.host.write_text("0")
+    with pytest.raises(tool.ExamModeError, match="Transport endpoint"):
+        tool.deactivate()
+    assert own()
+
+    active.answers.clear()
+    for _ in range(2):
+        tool.deactivate()
+        assert own()
+        assert tool.SYSRQ.read_text() == "1"
+        assert active.host.read_text() == "0"
+        assert not tool.STATE.exists()
+        assert not tool.RUN.exists()
+
+
+def test_a_rule_is_lifted_only_once_when_another_one_cannot_be(tool, active):
+    active.answers["nft -f"] = (1, "busy")
+    with pytest.raises(tool.ExamModeError, match="busy"):
+        tool.deactivate()
+    masked = mask(active)
+    tool.write_file(tool.UDEV_RULES, OTHER_RULE)
+    active.answers.clear()
+    tool.deactivate()
+    assert masked.is_symlink()
+    assert tool.UDEV_RULES.read_text() == OTHER_RULE
+    assert not active.firewall
+
+
+def test_what_is_new_after_an_interruption_is_not_taken_away(tool, ready, config):
+    """Killed at any command, one after the other. The administrator puts
+    their own where exam mode is gone already; then it is finished."""
+    at, finished = 0, False
+    while not finished:
+        start_exam_mode(tool, config, ready)
+        ready.commands.clear()
+        ready.interrupt_at = at
+        try:
+            tool.deactivate()
+            finished = True
+        except Interrupted:
+            pass
+        ready.interrupt_at = None
+        new = []
+        if not ready.masks.exists() or not list(ready.masks.iterdir()):
+            masked = mask(ready)
+            new.append(masked.is_symlink)
+        if not tool.UDEV_RULES.exists():
+            tool.write_file(tool.UDEV_RULES, OTHER_RULE)
+            new.append(lambda: tool.UDEV_RULES.read_text() == OTHER_RULE)
+        if not ready.firewall:
+            ready.firewall = OTHER_TABLE
+            new.append(lambda: ready.firewall == OTHER_TABLE)
+        tool.deactivate()
+        assert all(is_there() for is_there in new), (at, ready.commands)
+        assert len(new) == 3 or not finished
+
+        real_rmtree(ready.masks, ignore_errors=True)
+        tool.UDEV_RULES.unlink(missing_ok=True)
+        ready.firewall = False
+        assert_everyday_machine(tool, ready)
+        at += 1
+    assert at > 20
+
+
+def test_a_default_target_chosen_before_the_end_stays(tool, active):
+    active.answers["systemctl isolate --no-block graphical"] = (1, "refused")
+    with pytest.raises(tool.ExamModeError, match="refused"):
+        tool.deactivate()
+    tool.point_default_target("/lib/systemd/system/multi-user.target")
+    active.answers.clear()
+    tool.deactivate()
+    assert active_default(tool) == "/lib/systemd/system/multi-user.target"
+    assert "multi-user.target" in active.active
+
+
+def test_a_rule_file_that_was_changed_is_the_administrators_now(tool, active, capsys):
+    tool.UDEV_RULES.write_text("rules and one more")
+    tool.deactivate()
+    assert tool.UDEV_RULES.read_text() == "rules and one more"
+    assert f"kept, because exam mode did not write it: {tool.UDEV_RULES}" in capsys.readouterr().out
+    tool.UDEV_RULES.unlink()
+    assert_everyday_machine(tool, active)
+
+
+def test_a_table_that_took_the_place_of_the_exams_is_the_administrators(tool, active, capsys):
+    active.firewall = OTHER_TABLE
+    tool.deactivate()
+    assert active.firewall == OTHER_TABLE
+    assert "kept, because exam mode did not load it" in capsys.readouterr().out
+    active.firewall = False
+    assert_everyday_machine(tool, active)
+
+
+@pytest.mark.parametrize("keeps_the_mark", [True, False])
+def test_the_table_of_the_exam_goes_whatever_the_kernel_keeps_of_it(
+    tool, active, keeps_the_mark
+):
+    """Rules added to it do not make it another; and without its mark it
+    is known by what it looked like when it was loaded."""
+    if keeps_the_mark:
+        active.firewall = active.firewall.replace("policy drop", "policy accept")
+    else:
+        active.firewall = active.firewall.replace(tool.MARK, "")
+        tool.FIREWALL_SEEN.write_text(active.firewall)
+    tool.deactivate()
+    assert_everyday_machine(tool, active)
+
+
+@pytest.mark.parametrize("default", ["1", "0"])
+def test_usb_devices_are_let_in_again_as_they_would_have_been(tool, ready, config, default):
+    """Kept out by the administrator is kept out during the exam and after
+    it, a keyboard too; and where new devices were kept out, one that came
+    during the exam still is."""
+    ready.host.write_text(default)
+    keyboard = ready.usb("1-4", HID, authorized="0")
+    start_exam_mode(tool, config, ready)
+    assert (keyboard / "authorized").read_text().strip() == "0"
+    late = ready.usb("1-5", STORAGE, authorized="0")
+
+    tool.deactivate()
+
+    assert (keyboard / "authorized").read_text().strip() == "0"
+    assert (late / "authorized").read_text().strip() == default
+    assert ready.host.read_text() == default
+    ready.host.write_text("1")
+    assert_everyday_machine(tool, ready)
+
+
+def test_the_precheck_refuses_a_udev_rule_and_what_is_left_of_an_exam(
+    tool, machine, config, monkeypatch
+):
+    monkeypatch.setattr(tool, "node_problem", lambda config, session: "")
+    assert "deactivate" not in "\n".join(tool.precheck(config, SESSION))
+    tool.write_file(tool.UDEV_RULES, OTHER_RULE)
+    assert str(tool.UDEV_RULES) in "\n".join(tool.precheck(config, SESSION))
+    tool.RUN.mkdir()
+    assert "run 'deactivate' first" in "\n".join(tool.precheck(config, SESSION))
+
+
+# --- records that are lost or damaged -------------------------------------------------------
+
+
+def lose_saved(tool):
+    tool.SAVED.unlink()
+
+
+def lose_run(tool):
+    real_rmtree(tool.RUN)
+
+
+def damage_saved(tool):
+    tool.SAVED.write_text('{"sysrq": "1')
+
+
+def replace_saved(tool):
+    tool.SAVED.write_text('{"usb": 7, "masked": null}')
+
+
+@pytest.mark.parametrize("verified", [False, True], ids=["at once", "after the timer ran"])
+@pytest.mark.parametrize("harm", [lose_saved, lose_run, damage_saved, replace_saved])
+def test_without_the_record_of_this_start_the_state_file_is_enough(
+    tool, ready, config, harm, verified
+):
+    """And the timer, which puts the rules back, does not take the locked
+    machine for the one that was there before."""
+    masked = mask(ready)
+    start_exam_mode(tool, config, ready)
+    harm(tool)
+    if verified:
+        ready.host.write_text("1")
+        tool.verify_active(config)
+        assert ready.host.read_text() == "0"
+    tool.deactivate()
+    assert masked.is_symlink()
+    masked.unlink()
+    assert_everyday_machine(tool, ready)
+
+
+DAMAGE = {
+    "empty": "",
+    "cut off": '{"session": "6653',
+    "not an object": "[]",
+    "null": "null",
+    "nothing in it": "{}",
+    "another shape": json.dumps(
+        {
+            "session": SESSION,
+            "activated_at": "yesterday",
+            "expires_at": "today",
+            "default_target": 5,
+            "units": None,
+        }
+    ),
+}
+
+
+@pytest.mark.parametrize("damage", [None, *DAMAGE.values()], ids=["gone", *DAMAGE])
+def test_without_a_state_file_the_record_of_this_start_is_enough(tool, ready, config, damage):
+    masked = mask(ready)
+    start_exam_mode(tool, config, ready)
+    if damage is None:
+        tool.STATE.unlink()
+    else:
+        tool.STATE.write_text(damage)
+
+    tool.deactivate()
+
+    assert masked.is_symlink()
+    masked.unlink()
+    # But for the default target and the services, which only it knew.
+    assert not tool.DEFAULT_TARGET.is_symlink()
+    assert ready.active == {"graphical.target"}
+    tool.DEFAULT_TARGET.symlink_to("/lib/systemd/system/graphical.target")
+    ready.active.add("ssh.service")
+    assert_everyday_machine(tool, ready)
+    # And from now on there is nothing to end.
+    own = administrators_own(tool, ready)
+    tool.deactivate()
+    assert own()
+
+
+def test_a_damaged_state_file_alone_moves_nobody_to_another_target(tool, ready):
+    tool.write_file(tool.STATE, "{")
+    ready.active = {"multi-user.target", "theirs.service"}
+    own = administrators_own(tool, ready)
+    tool.deactivate()
+    assert ready.active == {"multi-user.target", "theirs.service"}
+    assert own()
+    assert not tool.STATE.exists()
+
+
+@pytest.mark.parametrize("sign", ["everything", "units", "default target", "firewall"])
+def test_without_any_record_the_machine_still_gets_out(tool, active, capsys, sign):
+    """Whatever single sign is left that exam mode is on. A mask does not
+    tell whose it is: it stays, and that is said."""
+    tool.STATE.unlink()
+    real_rmtree(tool.RUN)
+    if sign != "everything":
+        if sign != "units":
+            active.systemctl("isolate", "graphical.target")
+        if sign != "default target":
+            tool.point_default_target("/lib/systemd/system/graphical.target")
+        if sign != "firewall":
+            active.firewall = False
+
+    tool.deactivate()
+
+    assert not active.active & active.EXAM
+    assert "graphical.target" in active.active
+    assert not active.kiosk_processes
+    assert not active.firewall
+    assert not tool.starts_in_exam_mode()
+    assert not tool.UDEV_RULES.exists()
+    assert {path.name for path in active.masks.iterdir()} == set(tool.MASKED)
+    said = capsys.readouterr().out
+    assert "A restart undoes" in said
+    assert "masked units (autovt@.service, ctrl-alt-del.target)" in said
+    assert tool.find_condition()[0] == "ended"
+
+
+def test_without_any_record_a_table_of_another_is_left_alone(tool, active, capsys):
+    tool.STATE.unlink()
+    real_rmtree(tool.RUN)
+    own = administrators_own(tool, active)
+    tool.deactivate()
+    assert not active.active & active.EXAM
+    assert own()
+    said = capsys.readouterr().out
+    assert "kept, because exam mode did not load it: table inet linuxlab_exam" in said
+    assert "kept, because exam mode did not write it: " in said
+
+
+def test_the_record_of_an_earlier_start_is_not_used(tool, active, config):
+    """/run was emptied by a power cut; what is masked now was masked
+    while the machine started."""
+    switch_off_and_on(tool, active)
+    masks = [mask(active, unit) for unit in tool.MASKED]
+    tool.deactivate()
+    assert all(path.is_symlink() for path in masks)
+    assert not any("unmask" in line for line in active.commands)
+    real_rmtree(active.masks)
+    assert_everyday_machine(tool, active)
+
+
+def test_every_start_of_the_machine_has_a_record_of_its_own(tool, active, config):
+    """In the state file too: here the one under /run is lost after the
+    machine went back into the exam by itself."""
+    switch_off_and_on(tool, active)
+    masked = mask(active)
+    tool.SYSRQ.write_text("438")
+    tool.run_for_a_unit("apply", types.SimpleNamespace())
+    real_rmtree(tool.RUN)
+    tool.deactivate()
+    assert masked.is_symlink()
+    masked.unlink()
+    assert tool.SYSRQ.read_text() == "438"
+    tool.SYSRQ.write_text("176")
+    assert_everyday_machine(tool, active)
+
+
+def test_a_kernel_that_does_not_name_its_start_has_no_copy_of_the_record(tool, ready, config):
+    tool.BOOT_ID.unlink()
+    start_exam_mode(tool, config, ready)
+    assert tool.copy_in(tool.load_state()) is None
+    tool.deactivate()
+    assert_everyday_machine(tool, ready)
+
+
+def no_space(state):
+    raise OSError(28, "No space left on device")
+
+
+def test_a_full_disk_neither_locks_the_machine_nor_forgets_what_is_undone(
+    tool, active, monkeypatch, capsys
+):
+    monkeypatch.setattr(tool, "save_state", no_space)
+    active.answers["systemctl isolate --no-block graphical"] = (1, "refused")
+    with pytest.raises(tool.ExamModeError, match="refused"):
+        tool.deactivate()
+    assert "No space left" in capsys.readouterr().out
+    own = administrators_own(tool, active)
+    active.answers.clear()
+
+    # Not even removed: the state file still says that every rule holds,
+    # and the record that knows better must not go without it.
+    with monkeypatch.context() as broken:
+        real = tool.remove
+        broken.setattr(tool, "remove", lambda path: (no_space if path == tool.STATE else real)(path))
+        for _ in range(2):
+            with pytest.raises(tool.ExamModeError, match="No space left"):
+                tool.deactivate()
+            assert own()
+
+    tool.deactivate()
+    assert own()
+    assert not tool.STATE.exists()
+    assert not tool.RUN.exists()
+
+
+def test_a_record_that_cannot_be_read_just_now_is_kept(tool, active, monkeypatch):
+    """Damaged it is of no use; but this one may be read the next time."""
+    tool.STATE.unlink()
+    with monkeypatch.context() as broken:
+        real = Path.read_text
+
+        def refused(path, *args, **kwargs):
+            if path == tool.SAVED:
+                raise OSError(5, "Input/output error")
+            return real(path, *args, **kwargs)
+
+        broken.setattr(Path, "read_text", refused)
+        with pytest.raises(tool.ExamModeError, match="Input/output error"):
+            tool.deactivate()
+    assert len(list(active.masks.iterdir())) == 2
+    tool.deactivate()
+    assert not list(active.masks.iterdir())
+    assert active.host.read_text() == "1"
+
+
+def test_the_rule_file_is_known_by_the_record_when_the_profile_lost_its_own(tool, active):
+    real_rmtree(tool.VAR)
+    tool.deactivate()
+    assert not tool.UDEV_RULES.exists()
+    assert not list(active.masks.iterdir())
+    assert not active.firewall
+    assert not active.active & active.EXAM
+
+
+def test_a_damaged_copy_of_the_record_does_not_spoil_the_state_file(tool, active):
+    tool.save_state({**tool.load_state(), "held": {"usb": {"hosts": 7}}})
+    tool.SAVED.unlink()
+    tool.deactivate()
+    # What the rest of it says is still used.
+    assert active_default(tool) == "/lib/systemd/system/graphical.target"
+    assert "ssh.service" in active.active
+    assert not active.firewall
+    assert not active.active & active.EXAM
+
+
+def test_a_restart_of_the_rules_after_some_were_lifted_is_recorded(tool, active, config):
+    """The way back failed and could not even note that it began: the timer
+    puts the rules back. They have to be lifted once more."""
+    state = tool.load_state()
+    active.answers["nft -f"] = (1, "busy")
+    with pytest.raises(tool.ExamModeError, match="busy"):
+        tool.deactivate()
+    del active.answers["nft -f"]
+    tool.save_state(state)
+    active.screen.write_text("connected")
+    active.commands.clear()
+    with pytest.raises(tool.ExamModeError, match="held: .*would not start in exam mode"):
+        tool.verify_active(config)
+    assert active.host.read_text() == "0"
+    assert len(list(active.masks.iterdir())) == 2
+    tool.deactivate()
+    assert_everyday_machine(tool, active)
+
+
+def test_rules_that_were_applied_half_way_are_undone(tool, ready, config):
+    """Killed at any command, one after the other, with every record and
+    without the one of this start."""
+    at, finished = 0, False
+    while not finished:
+        for harm in (lambda tool: None, lambda tool: real_rmtree(tool.RUN, ignore_errors=True)):
+            ready.active = {"graphical.target", "ssh.service"}
+            ready.screen.write_text("connected")
+            ready.other_screen.write_text("disconnected")
+            masked = mask(ready)
+            tool.activate(config, SESSION, 2)
+            ready.commands.clear()
+            ready.interrupt_at = at
+            try:
+                tool.apply(config, tool.load_state())
+                finished = True
+            except Interrupted:
+                pass
+            ready.interrupt_at = None
+            harm(tool)
+            tool.deactivate()
+            assert masked.is_symlink()
+            masked.unlink()
+            assert_everyday_machine(tool, ready)
+        at += 1
+    assert at > 5
+
+
+def test_a_machine_that_cannot_be_looked_at_is_off_the_network_all_the_same(tool, ready, config):
+    tool.activate(config, SESSION, 2)
+    tool.SYSRQ.unlink()
+    with pytest.raises(OSError, match="sysrq"):
+        tool.apply(config, tool.load_state())
+    assert tool.MARK in ready.firewall
+    assert not list(ready.masks.glob("*"))
+
+
+def test_status_and_deactivate_say_where_the_machine_stands(tool, ready, config, capsys):
+    def status():
+        capsys.readouterr()
+        code = tool.print_status()
+        return code, tool.find_condition()[0], capsys.readouterr().out
+
+    code, condition, said = status()
+    assert (code, condition) == (0, "never on")
+    assert "exam mode is off (it has never been on)" in said
+
+    start_exam_mode(tool, config, ready)
+    code, condition, said = status()
+    assert condition == "on"
+    assert SESSION in said
+
+    whole = tool.STATE.read_text()
+    tool.STATE.write_text("{")
+    code, condition, said = status()
+    assert (code, condition) == (1, "damaged")
+    assert "the record of exam mode is damaged: run 'deactivate'" in said
+
+    tool.STATE.unlink()
+    code, condition, said = status()
+    assert (code, condition) == (1, "lost")
+    assert "the record of exam mode is lost: run 'deactivate'" in said
+
+    tool.STATE.write_text(whole)
+    ready.answers["nft -f"] = (1, "busy")
+    with pytest.raises(tool.ExamModeError):
+        tool.deactivate()
+    code, condition, said = status()
+    assert (code, condition) == (1, "ending")
+    assert "did not end completely" in said
+
+    ready.answers.clear()
+    tool.deactivate()
+    code, condition, said = status()
+    assert (code, condition) == (0, "ended")
+    assert "exam mode is off (the last one ended completely)" in said
+
+
+@pytest.mark.parametrize("command", ["systemctl is-active", "nft list"])
+def test_a_machine_that_does_not_answer_is_not_called_normal(tool, ready, command):
+    ready.answers[command] = (1, "Operation not permitted")
+    with pytest.raises(tool.ExamModeError, match="not permitted"):
+        tool.deactivate()
+
+
+def test_what_is_left_of_an_exam_keeps_the_profile_installed(tool, machine, setup):
+    """The program is what takes it away."""
+    setup.install()
+    tool.RUN.mkdir()
+    for change in (tool.uninstall, setup.install):
+        with pytest.raises(tool.ExamModeError, match="deactivate"):
+            change()
+    tool.deactivate()
+    tool.uninstall()
 
 
 # --- a kiosk that does not stop -------------------------------------------------------------
@@ -1429,7 +2068,7 @@ def test_a_machine_whose_exam_mode_is_not_recorded_is_not_uninstalled(tool, mach
 def test_the_precheck_refuses_what_exam_mode_would_overwrite(tool, machine, config, monkeypatch):
     monkeypatch.setattr(tool, "node_problem", lambda config, session: "")
     assert "already" not in "\n".join(tool.precheck(config, SESSION))
-    machine.firewall = True
+    machine.firewall = OTHER_TABLE
     tool.DEFAULT_TARGET.write_text("not a link")
     problems = "\n".join(tool.precheck(config, SESSION))
     assert "table inet linuxlab_exam" in problems
