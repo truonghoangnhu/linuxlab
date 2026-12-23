@@ -4,7 +4,8 @@ linuxlab.exam owns these models and nothing else writes them. Phase 2
 backlog E2 adds Exam and ExamVersion, E3 ExamSession and ExamCandidate,
 E4 ExamEvent, E6 ExamAttempt, E7 the attempt's state and deadline, E8
 ExamResponse, E9 ExamSubmission and ExamGrading, E10 ExamStaffAccess and
-ExamWorkstation, E11 ExamPackageImport and ExamPackageUnlockAttempt.
+ExamWorkstation, E11 ExamPackageImport and ExamPackageUnlockAttempt, E19
+ExamKioskCredential.
 """
 
 from typing import ClassVar
@@ -234,6 +235,49 @@ class ExamWorkstation(models.Model):
     label = models.CharField(max_length=20, unique=True)
     token_hash = models.CharField(max_length=64, unique=True)
     registered_at = models.DateTimeField()
+
+
+_CREDENTIAL_KEPT = "an ExamKioskCredential is never deleted: revoking it is what ends it"
+
+
+class ExamKioskCredentialQuerySet(models.QuerySet):
+    def delete(self):
+        raise ValueError(_CREDENTIAL_KEPT)
+
+
+class ExamKioskCredential(StableIdentityModel):
+    """One client certificate this Node issued to one workstation for the
+    kiosk protection level (Phase 2 backlog E19; ADR-020 points 4 and 6).
+    The Node keeps the SHA-256 fingerprint of the certificate and its
+    dates; the private key never leaves the workstation and is not here.
+
+    A workstation has at most one that is not revoked. A row is kept for
+    good: an event of a session names it by public_id. Written only by
+    linuxlab.exam.kiosk.
+    """
+
+    workstation_label = models.CharField(max_length=20, db_index=True)
+    fingerprint = models.CharField(max_length=64, unique=True)
+    not_before = models.DateTimeField()
+    not_after = models.DateTimeField()
+    issued_at = models.DateTimeField()
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    revoke_reason = models.TextField(blank=True, default="")
+
+    objects = models.Manager.from_queryset(ExamKioskCredentialQuerySet)()
+
+    class Meta:
+        base_manager_name = "objects"
+        constraints: ClassVar[list[models.BaseConstraint]] = [
+            models.UniqueConstraint(
+                fields=["workstation_label"],
+                condition=Q(revoked_at__isnull=True),
+                name="unique_exam_kiosk_credential_in_force",
+            ),
+        ]
+
+    def delete(self, *args, **kwargs):
+        raise ValueError(_CREDENTIAL_KEPT)
 
 
 class ExamEventQuerySet(models.QuerySet):

@@ -12,21 +12,18 @@ that machine.
 """
 
 import hashlib
-import re
 import secrets
 
 from django.db import transaction
 from django.utils import timezone
 
 from linuxlab.exam.events import record_event
+from linuxlab.exam.labels import clean_label
 from linuxlab.exam.models import ExamWorkstation
 from linuxlab.exam.sessions import acting_role
 
 # The cookie a registered machine carries. Its value is the plain token.
 WORKSTATION_COOKIE = "linuxlab_exam_workstation"
-
-# Letters, digits and hyphens, stored in upper case: "M12", "PM2-07".
-_LABEL = re.compile(r"[A-Z0-9-]{1,20}")
 
 
 def token_hash(token):
@@ -34,13 +31,6 @@ def token_hash(token):
     bits, so a plain hash is enough and lets the Node find the machine by
     it."""
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
-
-
-def _clean_label(label):
-    label = label.strip().upper() if isinstance(label, str) else ""
-    if not _LABEL.fullmatch(label):
-        raise ValueError("a workstation label is 1 to 20 letters, digits or hyphens")
-    return label
 
 
 def register_workstation(session, label, *, actor):
@@ -54,7 +44,7 @@ def register_workstation(session, label, *, actor):
     machine: the machine that had it is no longer registered.
     """
     role = acting_role(actor, "exam.workstation.register", session)
-    label = _clean_label(label)
+    label = clean_label(label)
     token = secrets.token_urlsafe(32)
     with transaction.atomic():
         workstation, created = ExamWorkstation.objects.update_or_create(
