@@ -26,6 +26,7 @@ REQUIRED_FILES = [
     "phase1-release-checklist.md",
     "exam-packages.md",
     "exam-results.md",
+    "exam-dossier.md",
 ]
 
 # The only release-gate CLI flag that actually exists
@@ -194,6 +195,82 @@ def test_exam_results_doc_covers_the_way_to_central_and_a_long_outage():
     assert "at most 500 per run" in text
     assert "SYNC_DEAD_LETTER_TRANSIENT" in text
     assert "sync-operations.md" in text
+
+
+def test_exam_dossier_doc_covers_key_export_verification_and_reconciliation():
+    """Phase 2 backlog E13 (ADR-017 point 9; ADR-019 point 3; R43)."""
+    text = _read("exam-dossier.md")
+    # The Node's signing key: where it lives, how Central learns it.
+    assert "/etc/linuxlab/keys/dossier-signing.key" in text
+    assert "openssl genpkey -algorithm ed25519" in text
+    assert "manage_node_exam_dossier key" in text
+    assert "manage_sync_node set-dossier-key" in text
+    # Export, verification with no database, one candidate.
+    assert "manage_node_exam_dossier export --session" in text
+    assert "manage_exam_dossier verify" in text
+    assert "--public-key-file" in text
+    assert "manage_exam_dossier show" in text
+    # Every member of the archive is named.
+    for member in (
+        "manifest.json",
+        "signature.json",
+        "exam-version.json",
+        "questions.json",
+        "roster.json",
+        "staff.json",
+        "attempts.json",
+        "submissions.json",
+        "gradings.json",
+        "events.json",
+        "results.csv",
+        "README.txt",
+    ):
+        assert f"`{member}`" in text, f"exam-dossier.md must describe {member}"
+    # What it holds and what the signature does not prove.
+    assert "answer keys" in text
+    assert "root" in text
+    # ADR-020 points 4 and 5: the dossier states the conditions.
+    assert "not recorded" not in text
+    for word in ("`mock`", "`supervised`", "`graded`", "`kiosk`", '`"conditions"`'):
+        assert word in text, f"exam-dossier.md must explain {word}"
+    # E13 F01, F02: conditions the log does not support, earlier dossiers.
+    prose = " ".join(text.split())
+    assert "`NOTE:`" in prose
+    # Shown by both commands, and in the archive's own README.
+    assert "`manage_central_exam_results reconcile` prints the same `NOTE:`" in prose
+    assert "“Lưu ý: Nhật ký gốc không ghi nhận mục đích và mức bảo vệ của ca thi." in prose
+    assert "`package.unlocked`" in prose
+    assert "`session.created`" in prose
+    assert "The dossier format is still version 1" in prose
+    assert "`null`" in prose
+    assert "does not by itself mean that the archive was tampered with" in prose
+    assert "Keep the original signed archive unchanged" in prose
+    assert "not proof" in prose
+    # Central: listing, failures, reconciliation, regrade.
+    assert "manage_central_exam_results list --session" in text
+    assert "manage_central_exam_results failed" in text
+    assert "manage_central_exam_results reconcile --dossier" in text
+    for word in ("MISSING", "CONFLICT", "ONLY ON CENTRAL", "REGRADED"):
+        assert word in text
+    assert "exam-results.md" in text
+
+
+def test_exam_packages_doc_states_the_conditions_a_session_is_planned_under():
+    """ADR-020 points 4 and 5: purpose and protection level."""
+    text = _read("exam-packages.md")
+    for word in ("`mock`", "`supervised`", "`graded`", "`kiosk`"):
+        assert word in text, f"exam-packages.md must explain {word}"
+    assert "ADR-020" in text
+    # A package of the earlier payload format is refused: build it again.
+    assert "format 2" in text
+    assert "build it again" in text
+
+
+def test_other_docs_point_at_the_dossier_and_its_key():
+    assert "exam-dossier.md" in _read("exam-results.md")
+    assert "dossier-signing.key" in _read("configuration.md")
+    assert "dossier-signing.key" in _read("backup-restore.md")
+    assert "exam-dossier.md" in _read("node.md")
 
 
 def test_sync_doc_shows_how_to_requeue_all_dead_letters():

@@ -535,6 +535,45 @@ class NodeEncryptionKey(ImmutableArtifact):
         ]
 
 
+class NodeSigningKey(ImmutableArtifact):
+    """The public half of a Node's Ed25519 dossier-signing key, as Central
+    holds it (ADR-019 point 3; ADR-017 point 9). `node_id` is the logical
+    Node of NodeRegistration; at most one row per Node is ACTIVE.
+    Registering another key retires the row and adds a new one, and the
+    retired rows are what lets a dossier signed before the change still
+    be verified: a (node, fingerprint) pair is never stored twice. Only a
+    public key is ever stored here. Written only by
+    linuxlab.sync.dossier_keys."""
+
+    node_id = models.UUIDField(db_index=True, editable=False)
+    # The 32 raw public bytes in base64, and their SHA-256 in hex: the
+    # fingerprint an operator compares with the one shown on the Node.
+    public_key = models.CharField(max_length=44)
+    fingerprint = models.CharField(max_length=64)
+    state = models.CharField(
+        max_length=10, choices=NODE_KEY_STATE_CHOICES, default=NODE_KEY_ACTIVE
+    )
+    registered_at = models.DateTimeField(auto_now_add=True)
+    retired_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta(ImmutableArtifact.Meta):
+        constraints: ClassVar[list[models.BaseConstraint]] = [
+            models.CheckConstraint(
+                condition=Q(state__in=[NODE_KEY_ACTIVE, NODE_KEY_RETIRED]),
+                name="node_signing_key_state_allowed_values",
+            ),
+            models.UniqueConstraint(
+                fields=["node_id"],
+                condition=Q(state=NODE_KEY_ACTIVE),
+                name="unique_active_signing_key_per_node",
+            ),
+            models.UniqueConstraint(
+                fields=["node_id", "fingerprint"],
+                name="unique_signing_key_fingerprint_per_node",
+            ),
+        ]
+
+
 class OutboxMessage(ImmutableArtifact):
     """One Node-local queued sync event (T14-D10, T14-D11, T14-D31). The
     wire envelope fields (event_id through payload) are the immutable
@@ -699,6 +738,7 @@ class InboxMessage(ImmutableArtifact):
 _MUTABLE_FIELDS_BY_MODEL = MappingProxyType(
     {
         NodeEncryptionKey: frozenset({"state", "retired_at"}),
+        NodeSigningKey: frozenset({"state", "retired_at"}),
         NodeRegistration: frozenset(
             {
                 "state",

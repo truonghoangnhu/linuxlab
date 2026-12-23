@@ -231,6 +231,10 @@ def _write_the_record(session, unlocked, counts, workstation):
             "package_uuid": str(unlocked.package_uuid),
             "unlock_not_before": unlocked.unlock_not_before.isoformat(),
             **counts,
+            # ADR-020 point 4: on the Node the session's log begins with
+            # its package, and so does the record of its conditions.
+            "purpose": session.purpose,
+            "protection_level": session.protection_level,
         },
     )
 

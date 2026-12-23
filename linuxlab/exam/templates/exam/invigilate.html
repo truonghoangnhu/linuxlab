@@ -11,6 +11,11 @@
     <p>Cán bộ: <strong>{{ staff_name }}</strong> <button type="submit">Đăng xuất</button></p>
   </form>
 
+  <p>
+    Mục đích của ca: <strong>{{ purpose_label }}</strong>.
+    Mức bảo vệ: <strong>{{ protection_label }}</strong>.
+  </p>
+
   {% for message in messages %}<p role="alert">{{ message }}</p>{% endfor %}
 
   <div id="linuxlab-exam-board" data-board-url="{{ board_url }}">

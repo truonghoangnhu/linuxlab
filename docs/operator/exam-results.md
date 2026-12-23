@@ -135,3 +135,10 @@ to do"). The sealed submission itself is intact on the Node either way.
 To avoid the dead letters altogether for a session known to be offline,
 stop the sync worker for its duration and start it afterwards: an event
 that is never attempted uses no retry budget.
+
+## Checking that nothing is missing
+
+To see what Central holds for a session, which received results it could
+not store and why, and whether a Node's signed dossier and Central agree
+— sealed, received, missing, conflicting — see
+[exam-dossier.md](exam-dossier.md) ("On Central").

@@ -64,6 +64,31 @@ The Node must also know who it is: `LINUXLAB_NODE_ID` and
 [configuration.md](configuration.md)). A Node without them refuses to
 import an exam package.
 
+## Purpose and protection level of a session
+
+Every session has a purpose and a protection level (ADR-020), set when it
+is planned, stored with it, carried to the Node in its package, shown on
+the invigilator screen and stated in its dossier
+([exam-dossier.md](exam-dossier.md)):
+
+| | Value | Means |
+| --- | --- | --- |
+| Purpose | `mock` | A trial: its results are not marks |
+| | `graded` | Its results count |
+| Protection level | `supervised` | Registered workstations, invigilators in the room, signals on the invigilator screen. Nothing keeps a candidate from opening another program |
+| | `kiosk` | As above, and every workstation runs the exam-mode profile |
+
+**This version runs only `mock` sessions at the `supervised` level.** The
+exam-mode profile does not exist yet, so a session cannot be planned at
+the `kiosk` level, and a `graded` session is refused at the `supervised`
+level: it is not planned, not built into a package, not installed on a
+Node and not opened. Do not use a session of this version for marks.
+
+Because the package now carries these two values, its content is format 2.
+A Node of this version refuses a package built by an earlier version
+(the unlock page gives the reason `install_failed`): build it again on a
+Central of this version.
+
 ## Before each session: build the package on Central
 
 The session must be planned, its candidate access codes issued, and at

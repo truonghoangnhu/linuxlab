@@ -84,10 +84,9 @@ def _clean_details(details):
         raise ValueError("details must be plain JSON data") from None
 
 
-def _hash(session_public_id, event):
-    """SHA-256 over the canonical JSON of everything the event says,
-    including the hash of the event before it."""
-    payload = {
+def _hashed_fields(session_public_id, event):
+    """Everything an event says, as plain data: what its hash covers."""
+    return {
         "session_public_id": str(session_public_id),
         "sequence": event.sequence,
         "occurred_at": event.occurred_at.astimezone(UTC).isoformat(timespec="microseconds"),
@@ -103,8 +102,24 @@ def _hash(session_public_id, event):
         "details": event.details,
         "previous_hash": event.previous_hash,
     }
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _hash_fields(fields):
+    canonical = json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _hash(session_public_id, event):
+    """SHA-256 over the canonical JSON of everything the event says,
+    including the hash of the event before it."""
+    return _hash_fields(_hashed_fields(session_public_id, event))
+
+
+def event_record(session_public_id, event):
+    """One event as plain data for an export (the session dossier): the
+    fields its hash covers, and the hash. verify_event_records() checks a
+    list of these with no database."""
+    return {**_hashed_fields(session_public_id, event), "event_hash": event.event_hash}
 
 
 def record_event(
@@ -164,6 +179,41 @@ def record_event(
         return event
 
 
+def verify_event_records(session_public_id, records):
+    """Check a session's log given as event_record() data, from its first
+    event: every event of this session, numbering without gaps, each
+    event holding the hash of the one before it, each hash matching the
+    event's content. Returns the problems found, in order, as
+    {"sequence", "problem"}; an empty list means the log is intact. Reads
+    no database: it is the check a reader of a dossier makes.
+
+    Events cut off the END of the log leave a shorter, intact chain: that
+    case is caught by comparing with a copy taken earlier (an export, or
+    the last hash recorded elsewhere), not here.
+    """
+    problems = []
+    expected_sequence = 1
+    previous_hash = GENESIS_HASH
+    for record in records:
+        fields = {name: value for name, value in record.items() if name != "event_hash"}
+        if record["sequence"] != expected_sequence:
+            problem = f"events {expected_sequence} to {record['sequence'] - 1} are missing"
+        elif record["previous_hash"] != previous_hash:
+            problem = "the hash of the previous event does not match"
+        elif (
+            fields.get("session_public_id") != str(session_public_id)
+            or record["event_hash"] != _hash_fields(fields)
+        ):
+            problem = "the event's hash does not match its content"
+        else:
+            problem = None
+        if problem is not None:
+            problems.append({"sequence": record["sequence"], "problem": problem})
+        expected_sequence = record["sequence"] + 1
+        previous_hash = record["event_hash"]
+    return problems
+
+
 def verify_event_chain(session):
     """Check the session's log from its first event: numbering without
     gaps, each event holding the hash of the one before it, each hash
@@ -174,20 +224,10 @@ def verify_event_chain(session):
     case is caught by comparing with a copy taken earlier (an export, or
     the last hash recorded elsewhere), not here.
     """
-    problems = []
-    expected_sequence = 1
-    previous_hash = GENESIS_HASH
-    for event in ExamEvent.objects.filter(session=session).order_by("sequence"):
-        if event.sequence != expected_sequence:
-            problem = f"events {expected_sequence} to {event.sequence - 1} are missing"
-        elif event.previous_hash != previous_hash:
-            problem = "the hash of the previous event does not match"
-        elif event.event_hash != _hash(session.public_id, event):
-            problem = "the event's hash does not match its content"
-        else:
-            problem = None
-        if problem is not None:
-            problems.append({"sequence": event.sequence, "problem": problem})
-        expected_sequence = event.sequence + 1
-        previous_hash = event.event_hash
-    return problems
+    return verify_event_records(
+        session.public_id,
+        [
+            event_record(session.public_id, event)
+            for event in ExamEvent.objects.filter(session=session).order_by("sequence")
+        ],
+    )

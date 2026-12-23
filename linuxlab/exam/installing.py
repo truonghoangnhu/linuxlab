@@ -1,11 +1,12 @@
 """Installing a session on a Node from the payload of an exam package
 (Phase 2 backlog E11; ADR-017 point 8; ADR-018 points 1, 2 and 4;
-ADR-019 point 4).
+ADR-019 point 4; ADR-020 points 4 and 5).
 
 The payload is what linuxlab.exam.packaging exported on Central, after
 the package it travelled in was verified and unlocked. From it the Node
-gets the frozen paper and its questions, the session, the roster with
-the hashes of the access codes, and the staff -- accounts with NO usable
+gets the frozen paper and its questions, the session with the purpose
+and the protection level it was planned under, the roster with the
+hashes of the access codes, and the staff -- accounts with NO usable
 password, their roles in this session, the hashes of their staff codes.
 
 Other modules' tables are written through their own public functions:
@@ -26,6 +27,7 @@ from django.db import IntegrityError, transaction
 
 from linuxlab.assessment.default_registry import build_default_question_registry
 from linuxlab.assessment.services import install_question_version
+from linuxlab.exam.conditions import conditions_problem
 from linuxlab.exam.models import ExamCandidate, ExamSession, ExamStaffAccess
 from linuxlab.exam.packaging import PAYLOAD_FORMAT_VERSION
 from linuxlab.exam.services import install_exam_version
@@ -171,6 +173,12 @@ def _install(payload, session_public_id, node_id, now):
         raise InstallError("the payload is of another session than its manifest names")
     if ExamSession.objects.filter(public_id=session_public_id).exists():
         raise InstallError("the session is already installed on this Node")
+    # ADR-020 point 5: a session this Node would refuse to open is not
+    # installed in the first place.
+    purpose, protection_level = described["purpose"], described["protection_level"]
+    refused = conditions_problem(purpose, protection_level)
+    if refused is not None:
+        raise InstallError(f"the conditions of the session are refused: {refused}")
 
     installed_questions = _questions(payload, build_default_question_registry())
     exam_version = install_exam_version(
@@ -190,6 +198,8 @@ def _install(payload, session_public_id, node_id, now):
         name=_text(described["name"], "the session name", 255, required=True),
         context=context,
         state=ExamSession.State.PLANNED,
+        purpose=purpose,
+        protection_level=protection_level,
         # The codes were issued on Central; the roster is frozen.
         codes_issued_at=now,
     )

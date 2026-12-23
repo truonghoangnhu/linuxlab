@@ -8,10 +8,16 @@ Usage:
     manage.py manage_sync_node rotate <node_uuid>
     manage.py manage_sync_node revoke <node_uuid>
     manage.py manage_sync_node set-exam-key <node_uuid> --public-key-file <pem>
+    manage.py manage_sync_node set-dossier-key <node_uuid> --public-key-file <pem>
 
 `set-exam-key` (ADR-019 point 3) registers the PUBLIC half of a Node's
 exam encryption key. The operator compares the fingerprint it prints with
 the one `manage.py manage_node_exam_package key` prints on the Node.
+
+`set-dossier-key` (ADR-019 point 3; ADR-017 point 9) registers the PUBLIC
+half of the key a Node signs its session dossiers with. The fingerprint
+to compare is the one `manage.py manage_node_exam_dossier key` prints on
+the Node. A key it replaces stays known, so older dossiers still verify.
 """
 
 import uuid
@@ -28,6 +34,7 @@ from linuxlab.sync.authentication import (
     rotate_node_credential,
 )
 from linuxlab.sync.capabilities import can_receive_sync_events
+from linuxlab.sync.dossier_keys import NodeSigningKeyError, register_node_signing_key
 from linuxlab.sync.exam_keys import NodeKeyError, register_node_encryption_key
 
 # Fixed, safe, state-free, CLI-owned CommandError text per action
@@ -74,9 +81,24 @@ class Command(BaseCommand):
             "--public-key-file", required=True, help="X25519 public key of the Node, in PEM."
         )
 
+        dossier_key_parser = subparsers.add_parser(
+            "set-dossier-key",
+            help="Register the public half of the key a Node signs its dossiers with.",
+        )
+        dossier_key_parser.add_argument("node_id", type=uuid.UUID)
+        dossier_key_parser.add_argument(
+            "--public-key-file", required=True, help="Ed25519 public key of the Node, in PEM."
+        )
+
         # ADR-016: a privileged credential change may state why; the text is
         # kept in the operations trace, never the secret itself.
-        for sub_parser in (issue_parser, rotate_parser, revoke_parser, exam_key_parser):
+        for sub_parser in (
+            issue_parser,
+            rotate_parser,
+            revoke_parser,
+            exam_key_parser,
+            dossier_key_parser,
+        ):
             sub_parser.add_argument("--reason", default="", help="Why (kept in the operations trace).")
 
     def _print_secret_once(self, credential):
@@ -131,12 +153,40 @@ class Command(BaseCommand):
             self._set_exam_key(options)
             return
 
-    def _set_exam_key(self, options):
+        if action == "set-dossier-key":
+            self._set_dossier_key(options)
+            return
+
+    @staticmethod
+    def _read_public_key_file(options):
         key_path = Path(options["public_key_file"])
         try:
-            public_key_pem = key_path.read_bytes()
+            return key_path.read_bytes()
         except OSError as exc:
             raise CommandError(f"cannot read {key_path}: {exc.strerror}") from exc
+
+    def _set_dossier_key(self, options):
+        public_key_pem = self._read_public_key_file(options)
+        try:
+            registered = register_node_signing_key(options["node_id"], public_key_pem)
+        except NodeSigningKeyError as exc:
+            # Nothing here is secret: the operator is told what was wrong.
+            raise CommandError(f"dossier key not registered: {exc}") from exc
+        self.stdout.write(f"node_id: {registered.node_id}")
+        self.stdout.write(f"fingerprint: {registered.fingerprint}")
+        if registered.unchanged:
+            self.stdout.write("unchanged: this key was already the Node's dossier key")
+        if registered.replaced_fingerprint:
+            self.stdout.write(f"replaced: {registered.replaced_fingerprint}")
+        self.stdout.write(
+            self.style.WARNING(
+                "Compare this fingerprint with the one shown on the Node before "
+                "relying on a dossier it signs."
+            )
+        )
+
+    def _set_exam_key(self, options):
+        public_key_pem = self._read_public_key_file(options)
         try:
             registered = register_node_encryption_key(options["node_id"], public_key_pem)
         except NodeKeyError as exc:
