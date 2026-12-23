@@ -77,13 +77,26 @@ def _workstation(request):
     return workstation_label(request.COOKIES.get(WORKSTATION_COOKIE))
 
 
-def _current_candidate(request, session):
+# What a request asks for, as the event of a refused one names it.
+_PAGE = "page"
+_SAVE = "save"
+_HAND_IN = "hand_in"
+_SIGNAL = "signal"
+
+
+def _current_candidate(request, session, asked_for=_PAGE):
     """The candidate this browser is the client of, or None. Finding one
-    counts as contact with their machine (ADR-020 point 2). A browser
-    that was the client before the invigilator allowed a move is refused
-    -- recorded once, because its sign-in is forgotten here."""
+    counts as contact with their machine (ADR-020 point 2).
+
+    A browser that was the client before the invigilator allowed a move is
+    refused. Each time it tries to do something to the attempt -- save,
+    hand in, signal -- that is recorded; a page it asks for is recorded
+    only as the first thing it does, because a page left open asks again
+    every few seconds."""
     sign_in = request.session.get(_SESSION_KEY)
     if not isinstance(sign_in, dict) or sign_in.get("session") != str(session.public_id):
+        return None
+    if sign_in.get("left") and asked_for == _PAGE:
         return None
     try:
         candidate_public_id = uuid.UUID(str(sign_in.get("candidate")))
@@ -91,10 +104,14 @@ def _current_candidate(request, session):
         return None
     try:
         candidate = signed_in_candidate(
-            session, candidate_public_id, sign_in.get("client"), workstation=_workstation(request)
+            session,
+            candidate_public_id,
+            sign_in.get("client"),
+            workstation=_workstation(request),
+            asked_for=asked_for,
         )
     except ClientRevoked:
-        del request.session[_SESSION_KEY]
+        request.session[_SESSION_KEY] = {**sign_in, "left": True}
         return None
     if candidate is not None:
         note_contact(candidate)
@@ -277,7 +294,7 @@ class CandidateResponsesView(View):
         if not getattr(settings, "LINUXLAB_CAN_CONDUCT_EXAMS", False):
             return _not_conducting()
         session = _get_session(session_public_id)
-        candidate = _current_candidate(request, session)
+        candidate = _current_candidate(request, session, _SAVE)
         if candidate is None:
             return HttpResponseForbidden("Not signed in to this exam session")
         try:
@@ -324,7 +341,7 @@ class CandidateHandInView(View):
         if not getattr(settings, "LINUXLAB_CAN_CONDUCT_EXAMS", False):
             return _not_conducting()
         session = _get_session(session_public_id)
-        candidate = _current_candidate(request, session)
+        candidate = _current_candidate(request, session, _HAND_IN)
         if candidate is None:
             return HttpResponseForbidden("Not signed in to this exam session")
         try:
@@ -350,7 +367,7 @@ class CandidateSignalsView(View):
         if not getattr(settings, "LINUXLAB_CAN_CONDUCT_EXAMS", False):
             return _not_conducting()
         session = _get_session(session_public_id)
-        candidate = _current_candidate(request, session)
+        candidate = _current_candidate(request, session, _SIGNAL)
         if candidate is None:
             return HttpResponseForbidden("Not signed in to this exam session")
         try:

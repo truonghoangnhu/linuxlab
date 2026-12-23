@@ -708,14 +708,51 @@ def test_after_a_move_the_new_machine_shows_the_saved_answers_and_the_old_one_is
 
     page = new_machine.get(_url("exam-session", session)).content.decode()
     assert f'name="{question}" value="c" checked' in page
-    # The machine that was left: nothing works any more, and it is noted once.
+    # The machine that was left: nothing works any more. Whatever it tries to
+    # do to the attempt is on record each time (acceptance run, 4.4 point 5).
     late = dict(save, save_id=str(uuid.uuid4()), value={"selected_option_id": "d"})
+    assert _post_json(client, _url("exam-session-responses", session), late).status_code == 403
     assert _post_json(client, _url("exam-session-responses", session), late).status_code == 403
     assert client.get(_url("exam-session-status", session)).status_code == 403
     assert client.post(_url("exam-session-hand-in", session)).status_code == 403
+    signal = _post_json(client, _url("exam-session-signals", session), {"kind": "focus_lost"})
+    assert signal.status_code == 403
     assert client.get(_url("exam-session", session)).status_code == 302
-    assert len(_events(session, "client.revoked_request_refused")) == 1
+    assert [
+        event.details["request"] for event in _events(session, "client.revoked_request_refused")
+    ] == ["save", "save", "hand_in", "signal"]
     assert current_answers(_attempt(session)) == {question: {"selected_option_id": "c"}}
+
+
+def test_a_page_left_open_on_the_old_machine_is_noted_once_however_often_it_asks(
+    client, opened, invigilator
+):
+    session, codes = opened
+    _sign_in(client, session, "001", codes["001"])
+    release_paper(session, actor=invigilator)
+    allow_move(_candidate(session), actor=invigilator, reason="Mất điện máy M12")
+
+    for _ in range(3):
+        assert client.get(_url("exam-session-status", session)).status_code == 403
+    assert client.get(_url("exam-session", session)).status_code == 302
+
+    (event,) = _events(session, "client.revoked_request_refused")
+    assert event.details == {"request": "page"}
+
+
+def test_the_old_machine_can_be_signed_in_on_again_and_that_is_no_refused_request(
+    client, opened, invigilator
+):
+    session, codes = opened
+    _sign_in(client, session, "001", codes["001"])
+    allow_move(_candidate(session), actor=invigilator, reason="Đổi chỗ")
+
+    assert client.get(_url("exam-check-in", session)).status_code == 200
+    before = len(_events(session, "client.revoked_request_refused"))
+    assert _sign_in(client, session, "001", codes["001"]).status_code == 303
+
+    assert client.get(_url("exam-session", session)).status_code == 200
+    assert len(_events(session, "client.revoked_request_refused")) == before == 1
 
 
 def test_every_request_of_the_candidate_counts_as_contact(client, opened, invigilator):

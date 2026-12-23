@@ -118,6 +118,16 @@ jobs:
             exit 1
           fi
 
+      # Phase 2 backlog E14 (plan section 4): a candidate loses power in
+      # the middle of an exam and carries on at a spare machine, played on
+      # a real Central and a real Node in three variations. It runs before
+      # the seven scenarios and is not part of their evidence pair; if it
+      # fails, the run fails here.
+      - name: Exam acceptance case (power loss, spare machine)
+        run: |
+          .venv/bin/python -m pytest scripts/tests/test_exam_power_loss_acceptance.py \
+            -v --tb=short -p no:cacheprovider
+
       # The gate's own exit code is this step's exit code. The CLI prints only
       # sanitized fields on stdout/stderr (scripts/phase1_release_gate.py).
       - name: Run release gate

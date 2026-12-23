@@ -91,6 +91,13 @@ _SIGNAL_LABELS = {
     "fullscreen_left": "thoát toàn màn hình",
 }
 
+_REFUSED_REQUEST_LABELS = {
+    "page": "mở trang làm bài",
+    "save": "lưu câu trả lời",
+    "hand_in": "nộp bài",
+    "signal": "báo tín hiệu",
+}
+
 _ACTOR_LABELS = {"candidate": "Thí sinh", "system": "Hệ thống"}
 
 _NEEDS_REASON = "Lệnh này cần có lý do."
@@ -442,6 +449,8 @@ def _note(entry):
         return f"{details.get('minutes')} phút"
     if entry["action"] == "client.signal":
         return _SIGNAL_LABELS.get(details.get("kind"), "")
+    if entry["action"] == "client.revoked_request_refused":
+        return _REFUSED_REQUEST_LABELS.get(details.get("request"), "")
     if entry["action"] == "attempt.ended":
         return _STATUS_LABELS.get(details.get("reason"), "")
     return ""
