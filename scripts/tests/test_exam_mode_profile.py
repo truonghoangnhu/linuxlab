@@ -1738,16 +1738,14 @@ def test_the_rules_need_no_room_when_nothing_is_new_in_the_record(
 
 
 def test_a_firewall_loaded_again_without_a_record_is_lifted(tool, active, config, monkeypatch):
-    """The way back could note nothing in the state file, so that the timer
-    puts the rules back; and then there is no room under /run either. The
-    firewall comes before the record."""
+    """The way back could note nothing at all and the exam screen is still
+    there, so that the timer puts the rules back. The firewall comes before
+    the record, and that still cannot be written."""
     active.answers["systemctl isolate --no-block graphical"] = (1, "refused")
     with monkeypatch.context() as full:
-        fail_writes(tool, full, RECORDS["state file"])
+        fail_writes(tool, full, RECORDS["both"])
         with pytest.raises(tool.ExamModeError, match="refused"):
             tool.deactivate()
-    with monkeypatch.context() as full:
-        fail_writes(tool, full, RECORDS["run"])
         with pytest.raises(tool.ExamModeError, match="held"):
             tool.verify_active(config)
     assert tool.MARK in active.firewall
@@ -1887,22 +1885,75 @@ def test_a_damaged_copy_of_the_record_does_not_spoil_the_state_file(tool, active
     assert not active.active & active.EXAM
 
 
-def test_a_restart_of_the_rules_after_some_were_lifted_is_recorded(tool, active, config):
-    """The way back failed and could not even note that it began: the timer
-    puts the rules back. They have to be lifted once more."""
+@pytest.mark.parametrize(
+    "names, command",
+    [
+        (["SAVED"], "systemctl isolate --no-block graphical.target"),
+        (["STATE"], "systemctl isolate --no-block graphical.target"),
+        (["SAVED"], "systemctl start ssh.service"),
+        (["STATE"], "systemctl start ssh.service"),
+        (["SAVED", "STATE"], "systemctl start ssh.service"),
+    ],
+)
+def test_no_check_locks_a_machine_again_that_is_on_its_way_back(
+    tool, active, config, monkeypatch, capsys, names, command
+):
+    """One may have been waiting while `deactivate` ran."""
+    active.answers[command] = (1, "Transport endpoint is not connected")
+    with monkeypatch.context() as full:
+        fail_writes(tool, full, names)
+        with pytest.raises(tool.ExamModeError, match="Transport endpoint"):
+            tool.deactivate()
+        own = administrators_own(tool, active)
+        tool.SYSRQ.write_text("1")
+        with pytest.raises(tool.ExamModeError, match="Transport endpoint"):
+            tool.verify_active(config)
+        with pytest.raises(tool.ExamModeError, match="the time of exam mode is over"):
+            tool.run_for_a_unit("apply", None)
+        assert tool.print_status() == 1
+        assert "did not end completely" in capsys.readouterr().out
+        with pytest.raises(tool.ExamModeError, match="did not end completely"):
+            tool.activate(config, SESSION, 2)
+        assert own()
+        assert tool.SYSRQ.read_text() == "1"
+    # Written down as soon as there is room.
+    with pytest.raises(tool.ExamModeError, match="Transport endpoint"):
+        tool.verify_active(config)
+    assert tool.load_state()["ending"]
+    active.answers.clear()
+    tool.verify_active(config)
+    assert own()
+    assert tool.SYSRQ.read_text() == "1"
+    assert not tool.STATE.exists()
+
+
+def test_the_record_of_a_running_exam_is_whole(tool, active):
+    assert json.loads(tool.SAVED.read_text()).keys() == tool.HELD
+    assert not tool.is_ending(tool.load_state())
+
+
+@pytest.mark.parametrize("lost", [True, False])
+def test_an_exam_goes_on_without_a_record_under_run(tool, active, config, lost):
+    if lost:
+        real_rmtree(tool.RUN)
+    else:
+        tool.SAVED.write_text("{")
+    tool.verify_active(config)
+    assert tool.KIOSK_UNIT in active.active
+    assert tool.find_condition()[0] == "on"
+
+
+@pytest.mark.parametrize("command", ["nft -f", "systemctl unmask"])
+def test_the_timer_goes_on_with_a_way_back_that_the_state_file_does_not_know_of(
+    tool, active, config, command
+):
     state = tool.load_state()
-    active.answers["nft -f"] = (1, "busy")
+    active.answers[command] = (1, "busy")
     with pytest.raises(tool.ExamModeError, match="busy"):
         tool.deactivate()
-    del active.answers["nft -f"]
+    del active.answers[command]
     tool.save_state(state)
-    active.screen.write_text("connected")
-    active.commands.clear()
-    with pytest.raises(tool.ExamModeError, match="held: .*would not start in exam mode"):
-        tool.verify_active(config)
-    assert active.host.read_text() == "0"
-    assert len(list(active.masks.iterdir())) == 2
-    tool.deactivate()
+    tool.verify_active(config)
     assert_everyday_machine(tool, active)
 
 

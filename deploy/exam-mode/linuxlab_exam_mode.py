@@ -777,9 +777,23 @@ def note(state, **changes):
         print(f"exam mode: cannot write {STATE}: {exc}", flush=True)
 
 
-def is_expired(state, now=None):
+def is_ending(state):
+    """Told to end, and it did not work entirely. It may not have been
+    possible to write that down: then the other record lacks what is
+    undone; or, if it could not be written either, the machine has left
+    the exam and would not start in it."""
     if state.get("ending"):
-        return True  # Told to end already; it did not work entirely.
+        return True
+    with contextlib.suppress(ExamModeError):
+        saved = read_saved()
+        if saved is not None and not HELD <= saved.keys():
+            return True
+    return not starts_in_exam_mode() and not is_active(TARGET)
+
+
+def is_expired(state, now=None):
+    if is_ending(state):
+        return True
     now = now or datetime.datetime.now(datetime.UTC)
     begins = datetime.datetime.fromisoformat(state["activated_at"])
     ends = datetime.datetime.fromisoformat(state["expires_at"])
@@ -878,7 +892,7 @@ def precheck(config, session, *, close_sessions=False):
 
 def activate(config, session, hours, *, close_sessions=False):
     state = load_state()
-    if state is not None and state.get("ending"):
+    if state is not None and is_ending(state):
         raise ExamModeError("exam mode did not end completely: run 'deactivate' first")
     if state is not None:
         raise ExamModeError("exam mode is active already: see 'status'")
@@ -934,6 +948,10 @@ def this_start():
         return BOOT_ID.read_text().strip()
     except OSError:
         return ""
+
+
+# What the record has while all of it is in force.
+HELD = {"sysrq", "usb", "displays", "masked", "udev_rules"}
 
 
 def look():
@@ -1284,7 +1302,7 @@ def find_condition():
     """Where the machine stands, and the state file:
 
     never on, ended     nothing to undo
-    on, ending          as the state file says
+    on, ending          there is a state file; see is_ending
     damaged             there is a state file, and it is of no use
     lost                there is none, and yet the machine is not normal"""
     try:
@@ -1295,7 +1313,7 @@ def find_condition():
         print(f"exam mode: {exc}", flush=True)
         return "damaged", None
     if state is not None:
-        return "ending" if state.get("ending") else "on", state
+        return "ending" if is_ending(state) else "on", state
     trace = next(traces(), None)
     if trace:
         print(f"exam mode: {STATE} is gone, but {trace}", flush=True)
@@ -1328,7 +1346,7 @@ def deactivate():
     if condition in OFF:
         print(f"nothing was changed: {OFF[condition]}")
         return
-    if condition == "on":
+    if state is not None and not state.get("ending"):
         # From here on the timer finishes this, should it fail, instead of
         # putting the rules back.
         note(state, ending=True)
