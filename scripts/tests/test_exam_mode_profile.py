@@ -9,10 +9,12 @@ docs/development/EXAM_MODE_PROFILE.md.
 """
 
 import configparser
+import contextlib
 import datetime
 import grp
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -91,6 +93,7 @@ class Machine:
         self.firewall = False
         self.masks = root / "root/run/systemd/system"
         self.now = 1000.0
+        self.clock = 0
         self.interrupt_at = None
 
     def systemctl(self, action, *arguments):
@@ -123,6 +126,8 @@ class Machine:
             for unit in units:
                 if not (self.masks / unit).is_symlink():
                     (self.masks / unit).symlink_to("/dev/null")
+                    self.clock += 1
+                    os.utime(self.masks / unit, ns=(self.clock,) * 2, follow_symlinks=False)
         elif action == "unmask":
             for unit in units:
                 (self.masks / unit).unlink(missing_ok=True)
@@ -1524,6 +1529,7 @@ def test_a_full_disk_neither_locks_the_machine_nor_forgets_what_is_undone(
         tool.deactivate()
     assert "No space left" in capsys.readouterr().out
     own = administrators_own(tool, active)
+    tool.SYSRQ.write_text("0")
     active.answers.clear()
 
     # Not even removed: the state file still says that every rule holds,
@@ -1538,13 +1544,312 @@ def test_a_full_disk_neither_locks_the_machine_nor_forgets_what_is_undone(
 
     tool.deactivate()
     assert own()
+    assert tool.SYSRQ.read_text() == "0"
     assert not tool.STATE.exists()
     assert not tool.RUN.exists()
 
 
-def test_a_record_that_cannot_be_read_just_now_is_kept(tool, active, monkeypatch):
-    """Damaged it is of no use; but this one may be read the next time."""
-    tool.STATE.unlink()
+def fail_writes(tool, monkeypatch, names, error=None, at=0):
+    """From the write number `at` on, these records cannot be written; or,
+    with an error of its own, only that one write ends in it. Returns the
+    writes that were tried."""
+    real, paths, tried = tool.write_file, [getattr(tool, name) for name in names], []
+
+    def write_file(path, *args, **kwargs):
+        if path in paths:
+            tried.append(path)
+            if error is None and len(tried) > at:
+                raise OSError(28, "No space left on device")
+            if error is not None and len(tried) == at + 1:
+                raise error
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(tool, "write_file", write_file)
+    return tried
+
+
+RECORDS = {"run": ["SAVED"], "state file": ["STATE"], "both": ["SAVED", "STATE"]}
+
+
+@pytest.mark.parametrize("stage", ["the normal target", "remote access"])
+@pytest.mark.parametrize("names", RECORDS.values(), ids=RECORDS)
+def test_a_record_that_could_not_be_written_makes_nothing_undone_twice(
+    tool, active, monkeypatch, names, stage
+):
+    """The rules are lifted, a later stage fails, and one of the records
+    still says that everything is held."""
+    active.answers[STAGES[stage]] = (1, "Transport endpoint is not connected")
+    with monkeypatch.context() as full:
+        fail_writes(tool, full, names)
+        with pytest.raises(tool.ExamModeError, match="Transport endpoint"):
+            tool.deactivate()
+        own = administrators_own(tool, active)
+        tool.SYSRQ.write_text("1")
+        active.host.write_text("2")
+        with pytest.raises(tool.ExamModeError, match="Transport endpoint"):
+            tool.deactivate()
+        assert own()
+        assert tool.SYSRQ.read_text() == "1"
+        assert active.host.read_text() == "2"
+
+    active.answers.clear()
+    for _ in range(2):
+        tool.deactivate()
+        assert own()
+        assert tool.SYSRQ.read_text() == "1"
+        assert active.host.read_text() == "2"
+        assert not tool.STATE.exists()
+        assert not tool.RUN.exists()
+
+
+@pytest.mark.parametrize("name", ["SAVED", "STATE"])
+def test_what_the_administrator_locks_afterwards_stays_locked(tool, active, monkeypatch, name):
+    """With the values of exam mode itself, so that only the record that
+    could be written tells whose they are."""
+    active.answers["systemctl start"] = (1, "failed")
+    with monkeypatch.context() as full:
+        fail_writes(tool, full, [name])
+        with pytest.raises(tool.ExamModeError, match="ssh.service"):
+            tool.deactivate()
+    locked = [tool.SYSRQ, active.host, active.stick / "authorized"]
+    for switch in locked:
+        assert switch.read_text() != "0"
+        switch.write_text("0")
+    active.answers.clear()
+    for _ in range(2):
+        tool.deactivate()
+        assert [switch.read_text() for switch in locked] == ["0"] * 3
+
+
+def test_what_is_changed_before_the_rules_come_back_is_what_was_before(
+    tool, active, config, monkeypatch
+):
+    """The state file could not be written, so the timer goes on with the
+    exam; what it says of the machine is from before the first time."""
+    active.answers["systemctl isolate --no-block graphical"] = (1, "refused")
+    with monkeypatch.context() as full:
+        fail_writes(tool, full, RECORDS["state file"])
+        with pytest.raises(tool.ExamModeError, match="refused"):
+            tool.deactivate()
+        tool.SYSRQ.write_text("1")
+        active.screen.write_text("connected")
+        active.other_screen.write_text("disconnected")
+        tool.apply(config, tool.load_state())
+        assert tool.SYSRQ.read_text() == "0"
+    active.answers.clear()
+    tool.deactivate()
+    assert tool.SYSRQ.read_text() == "1"
+    tool.SYSRQ.write_text("176")
+    assert_everyday_machine(tool, active)
+
+
+def administrators_where_free(tool, machine):
+    """The administrator sets what exam mode does not hold any more."""
+    new = []
+    if not machine.masks.exists() or not list(machine.masks.iterdir()):
+        new.append(mask(machine).is_symlink)
+    if tool.SYSRQ.read_text() != "0":
+        tool.SYSRQ.write_text("1")
+        new.append(lambda: tool.SYSRQ.read_text() == "1")
+    return new
+
+
+def back_to_everyday(tool, machine, new):
+    """Theirs is still there; and but for that all is as it was."""
+    assert all(is_there() for is_there in new)
+    if new:
+        real_rmtree(machine.masks, ignore_errors=True)
+        tool.SYSRQ.write_text("176")
+    assert_everyday_machine(tool, machine)
+
+
+@pytest.mark.parametrize("names", RECORDS.values(), ids=RECORDS)
+def test_wherever_the_records_begin_to_differ_nothing_is_undone_twice(
+    tool, ready, config, monkeypatch, names
+):
+    """Full from any single write on, one after the other."""
+    at, finished = 0, False
+    while not finished:
+        start_exam_mode(tool, config, ready)
+        ready.answers["systemctl start"] = (1, "failed")
+        with monkeypatch.context() as full:
+            tried = fail_writes(tool, full, names, at=at)
+            with pytest.raises(tool.ExamModeError, match="ssh.service"):
+                tool.deactivate()
+            finished = len(tried) <= at
+        new = administrators_where_free(tool, ready)
+        assert len(new) == 2
+        del ready.answers["systemctl start"]
+        tool.deactivate()
+        back_to_everyday(tool, ready, new)
+        at += 1
+    assert at > 5
+
+
+def test_a_way_back_killed_at_any_write_undoes_nothing_twice(tool, ready, config, monkeypatch):
+    """Something was undone and no record says so yet."""
+    at, finished, interrupted = 0, False, 0
+    while not finished:
+        start_exam_mode(tool, config, ready)
+        with monkeypatch.context() as broken:
+            fail_writes(tool, broken, RECORDS["both"], Interrupted("write"), at)
+            try:
+                tool.deactivate()
+                finished = True
+            except Interrupted:
+                interrupted += 1
+        new = administrators_where_free(tool, ready)
+        tool.deactivate()
+        back_to_everyday(tool, ready, new)
+        at += 1
+    assert interrupted > 10
+
+
+def test_rules_applied_until_any_write_are_undone(tool, ready, config, monkeypatch):
+    """Killed, or no room, while exam mode begins or the timer puts the
+    rules back."""
+    for error in (None, Interrupted("write")):
+        at, finished = 0, False
+        while not finished:
+            masked = mask(ready)
+            ready.active |= {"graphical.target", "ssh.service"}
+            ready.screen.write_text("connected")
+            ready.other_screen.write_text("disconnected")
+            tool.activate(config, SESSION, 2)
+            with monkeypatch.context() as broken:
+                tried = fail_writes(tool, broken, RECORDS["both"], error, at)
+                with contextlib.suppress(OSError, Interrupted):
+                    tool.apply(config, tool.load_state())
+                finished = len(tried) <= at
+            tool.deactivate()
+            assert masked.is_symlink()
+            masked.unlink()
+            assert_everyday_machine(tool, ready)
+            at += 1
+
+
+def test_the_rules_need_no_room_when_nothing_is_new_in_the_record(
+    tool, active, config, monkeypatch
+):
+    fail_writes(tool, monkeypatch, RECORDS["both"])
+    tool.SYSRQ.write_text("1")
+    tool.apply(config, tool.load_state())
+    assert tool.SYSRQ.read_text() == "0"
+
+
+def test_a_firewall_loaded_again_without_a_record_is_lifted(tool, active, config, monkeypatch):
+    """The way back could note nothing in the state file, so that the timer
+    puts the rules back; and then there is no room under /run either. The
+    firewall comes before the record."""
+    active.answers["systemctl isolate --no-block graphical"] = (1, "refused")
+    with monkeypatch.context() as full:
+        fail_writes(tool, full, RECORDS["state file"])
+        with pytest.raises(tool.ExamModeError, match="refused"):
+            tool.deactivate()
+    with monkeypatch.context() as full:
+        fail_writes(tool, full, RECORDS["run"])
+        with pytest.raises(tool.ExamModeError, match="held"):
+            tool.verify_active(config)
+    assert tool.MARK in active.firewall
+    active.answers.clear()
+    tool.deactivate()
+    assert_everyday_machine(tool, active)
+
+
+@pytest.mark.parametrize("newer", ["SAVED", "STATE"])
+def test_what_one_record_lacks_is_undone(tool, active, newer):
+    whole = tool.held_now(tool.load_state())
+    less = {name: value for name, value in whole.items() if name not in ("masked", "usb")}
+    if newer == "SAVED":
+        tool.SAVED.write_text(json.dumps(less))
+    else:
+        tool.save_state({**tool.load_state(), "held": less})
+    assert tool.held_now(tool.load_state()) == less
+    # And with only one of them, that one counts.
+    tool.SAVED.write_text("{")
+    assert tool.held_now(tool.load_state()) == (whole if newer == "SAVED" else less)
+
+
+@pytest.mark.parametrize("applied_again", [False, True])
+def test_a_mask_made_anew_during_the_exam_is_the_administrators(
+    tool, active, config, applied_again
+):
+    (active.masks / "ctrl-alt-del.target").unlink()
+    masked = mask(active)
+    if applied_again:
+        tool.apply(config, tool.load_state())
+    tool.deactivate()
+    assert masked.is_symlink()
+    masked.unlink()
+    assert_everyday_machine(tool, active)
+
+
+@pytest.mark.parametrize("room", [True, False])
+def test_a_mask_that_exam_mode_made_again_is_undone(tool, active, config, monkeypatch, room):
+    """It was taken away during the exam, and the timer put it back."""
+    (active.masks / "ctrl-alt-del.target").unlink()
+    with monkeypatch.context() as full:
+        if not room:
+            fail_writes(tool, full, RECORDS["both"], at=2)
+        with contextlib.suppress(OSError):
+            tool.apply(config, tool.load_state())
+    assert (active.masks / "ctrl-alt-del.target").is_symlink()
+    tool.deactivate()
+    assert_everyday_machine(tool, active)
+
+
+def test_a_service_that_was_started_again_is_not_started_twice(tool, ready, config):
+    """Stopped by the administrator since, while another one still fails."""
+    ready.active.add("cups.service")
+    start_exam_mode(tool, config, ready)
+    ready.answers["systemctl start ssh.service"] = (1, "failed")
+    with pytest.raises(tool.ExamModeError, match="ssh.service"):
+        tool.deactivate()
+    assert "cups.service" in ready.active
+    ready.active.discard("cups.service")
+    ready.answers.clear()
+    tool.deactivate()
+    assert "cups.service" not in ready.active
+    assert_everyday_machine(tool, ready)
+
+
+def test_a_service_that_the_normal_target_brought_is_not_started(tool, ready, config):
+    """Some refuse to be started by hand, also when they run."""
+    ready.active.add("cups.service")
+    start_exam_mode(tool, config, ready)
+
+    def isolate(*command, **kwargs):
+        result = ready.run(*command, **kwargs)
+        if command[:2] == ("systemctl", "isolate"):
+            ready.active.add("cups.service")
+        return result
+
+    tool.run = isolate
+    ready.answers["systemctl start cups.service"] = (1, "Operation refused")
+    tool.deactivate()
+    assert_everyday_machine(tool, ready)
+
+
+@pytest.mark.parametrize(
+    "held", [{"masked": ["autovt@.service"]}, {"usb": {"hosts": 7}}, {"sysrq": 176}, []]
+)
+def test_a_record_of_another_shape_is_none(tool, held):
+    assert not tool.is_a_record(held)
+
+
+def test_a_usb_device_that_is_unplugged_meanwhile_is_no_failure(tool, active, monkeypatch):
+    there = tool.usb_devices
+    monkeypatch.setattr(tool, "usb_devices", lambda: [*there(), tool.USB / "1-9"])
+    tool.deactivate()
+    assert_everyday_machine(tool, active)
+
+
+@pytest.mark.parametrize("copy", [True, False])
+def test_a_record_that_cannot_be_read_just_now_is_kept(tool, active, monkeypatch, copy):
+    """Damaged it is of no use; but this one may be read the next time.
+    Until then the copy tells, if there is one."""
+    if not copy:
+        tool.STATE.unlink()
     with monkeypatch.context() as broken:
         real = Path.read_text
 
@@ -1556,7 +1861,7 @@ def test_a_record_that_cannot_be_read_just_now_is_kept(tool, active, monkeypatch
         broken.setattr(Path, "read_text", refused)
         with pytest.raises(tool.ExamModeError, match="Input/output error"):
             tool.deactivate()
-    assert len(list(active.masks.iterdir())) == 2
+    assert len(list(active.masks.iterdir())) == (0 if copy else 2)
     tool.deactivate()
     assert not list(active.masks.iterdir())
     assert active.host.read_text() == "1"

@@ -951,10 +951,18 @@ def look():
             "devices": devices,
         },
         "displays": True,
-        "masked": [unit for unit in MASKED if not os.path.lexists(RUNTIME_MASKS / unit)],
+        "masked": {unit: None for unit in MASKED if not os.path.lexists(RUNTIME_MASKS / unit)},
         "udev_rules": digest((VAR / "udev.rules").read_bytes()),
-        "firewall": True,
     }
+
+
+def made(link):
+    """When, in ns, which tells it from one made later in its place. None
+    when there is none."""
+    try:
+        return link.lstat().st_mtime_ns
+    except FileNotFoundError:
+        return None
 
 
 def is_a_record(held):
@@ -964,7 +972,7 @@ def is_a_record(held):
         texts = [
             held.get("sysrq", ""),
             held.get("udev_rules", ""),
-            *held.get("masked", []),
+            *held.get("masked", {}).keys(),
             *usb["hosts"].values(),
             *usb["devices"].values(),
         ]
@@ -993,17 +1001,34 @@ def copy_in(state):
     return None
 
 
-def remember(state):
-    """Write the record, in both places, and return it. An entry that is
-    there stays as it is: by now this is the locked machine, not the one
-    before."""
-    saved = read_saved()
-    known = copy_in(state) if saved is None else saved
-    held = {**look(), **(known or {})}
-    if held != saved:
+def held_now(state):
+    """What exam mode still holds by the two records, None when there is
+    neither. They differ after one of them could not be written. What one
+    of them lacks is undone: on the way back entries are only taken out,
+    and the timer puts entries in again only while the state file says
+    that all of it is held."""
+    copy, saved = copy_in(state), read_saved()
+    if copy is None or saved is None:
+        return copy if saved is None else saved
+    return {name: value for name, value in saved.items() if name in copy}
+
+
+def write_record(state, held):
+    if held != read_saved():
         write_file(SAVED, json.dumps(held), 0o600)
     if held != copy_in(state):
         note(state, start=this_start(), held=held)
+
+
+def remember(state):
+    """Write the record and return it. An entry that is there stays as it
+    is: by now this is the locked machine, not the one before."""
+    held = {**look(), **(held_now(state) or {})}
+    # A mask that was taken away meanwhile is about to be made anew.
+    held["masked"] = {
+        unit: made(RUNTIME_MASKS / unit) and link for unit, link in held["masked"].items()
+    }
+    write_record(state, held)
     return held
 
 
@@ -1024,6 +1049,8 @@ def apply(config, state):
     write_file(UDEV_RULES, (VAR / "udev.rules").read_text())
     run("udevadm", "control", "--reload")
     run("systemctl", "mask", "--runtime", *MASKED)
+    links = {unit: link or made(RUNTIME_MASKS / unit) for unit, link in held["masked"].items()}
+    write_record(state, {**held, "masked": links})
     for unit in login_prompts():
         run("systemctl", "stop", unit)
     for unit in REMOTE_UNITS:
@@ -1319,7 +1346,7 @@ def deactivate():
     steps.check()
 
     if state is not None:
-        steps.take("services", start_again, state["units"], steps)
+        steps.take("services", start_again, state, steps)
     else:
         print("exam mode: which services ran before is not known: a restart starts the enabled ones")
     steps.check()
@@ -1354,16 +1381,14 @@ def lift_rules(state, steps):
 
     def read_record():
         nonlocal held
-        held = copy_in(state)
-        saved = read_saved()
-        if saved is not None:
-            held = saved
+        held = copy_in(state)  # for when the other one cannot be read
+        held = held_now(state)
 
     steps.take("record of this start", read_record)
     recorded = held is not None
     if not recorded:
-        # These tell by themselves whose they are, and a mask does not.
-        held = {"udev_rules": "", "firewall": True}
+        # The rule file and the firewall tell by themselves whose they are.
+        held = {"udev_rules": ""}
         if state is None or RUN.exists():
             masked = [unit for unit in MASKED if os.path.lexists(RUNTIME_MASKS / unit)]
             print(
@@ -1390,14 +1415,14 @@ def lift_rules(state, steps):
     if "masked" in held:
         lift("masked", ("masked units", unmask, held["masked"]))
     if "sysrq" in held:
-        lift("sysrq", ("sysrq", SYSRQ.write_text, held["sysrq"]))
+        lift("sysrq", ("sysrq", put_back, SYSRQ, held["sysrq"]))
     if "usb" in held:
         lift("usb", *release_usb(held["usb"]))
     if "displays" in held:
         lift("displays", *((name, at.write_text, "detect") for name, at in connectors().items()))
     steps.take("daemon-reload", run, "systemctl", "daemon-reload")
-    if "firewall" in held:
-        lift("firewall", ("firewall", remove_firewall))
+    # Always looked at: it is loaded before the record is written.
+    steps.take("firewall", remove_firewall)
 
 
 def return_to_normal(state):
@@ -1439,11 +1464,11 @@ def running_units():
     ]
 
 
-def start_again(units, steps):
+def start_again(state, steps):
     running = running_units()
-    for unit in units:
-        if unit not in running:
-            steps.take(unit, start_unit, unit)
+    missing = [unit for unit in state["units"] if unit not in running]
+    left = [unit for unit in missing if not steps.take(unit, start_unit, unit)]
+    note(state, units=left)
 
 
 def start_unit(unit):
@@ -1465,21 +1490,26 @@ def release_usb(before):
     for switch in usb_hosts():
         host = switch.parent.name
         if host in before["hosts"]:
-            yield host, switch.write_text, before["hosts"][host]
+            yield host, put_back, switch, before["hosts"][host]
     for path in usb_devices():
         host = f"usb{path.name.split('-')[0]}"
         if before["devices"].get(path.name, before["hosts"].get(host)) == "1":
-            yield path.name, let_in, path
+            yield path.name, put_back, path / "authorized", "1"
 
 
-def let_in(path):
-    switch = path / "authorized"
+def put_back(switch, value):
+    """Exam mode set it to 0. Anything else was set since."""
     with contextlib.suppress(FileNotFoundError):
         if switch.read_text().strip() == "0":
-            switch.write_text("1")
+            switch.write_text(value)
 
 
-def unmask(units):
+def unmask(masked):
+    """Only the links that exam mode made. Where it was stopped before it
+    noted which, it is known that there was none before."""
+    units = [
+        unit for unit, link in masked.items() if link is None or link == made(RUNTIME_MASKS / unit)
+    ]
     if units:
         run("systemctl", "unmask", "--runtime", *units)
 
