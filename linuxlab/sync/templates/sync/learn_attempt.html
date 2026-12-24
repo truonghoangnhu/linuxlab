@@ -36,7 +36,18 @@
           <input type="text" name="response-{{ forloop.counter0 }}" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false">
         {% elif question.type == "numeric" %}
           <input type="text" inputmode="decimal" name="response-{{ forloop.counter0 }}" maxlength="27" autocomplete="off">
+          <p data-guidance="numeric">
+            Dùng dấu phẩy hoặc dấu chấm để viết phần thập phân. Không dùng dấu phân cách hàng nghìn.
+            Ví dụ: một nghìn viết 1000, một phẩy năm viết 1,5 hoặc 1.5; viết 1.000 sẽ được hiểu là 1.
+            Nội dung không phải là một số được tính là trả lời sai.
+          </p>
         {% else %}
+          {% if question.type == "multiple_choice" %}
+            <p data-guidance="multiple_choice">
+              Em chọn tất cả các phương án đúng.
+              Câu này chỉ được điểm khi em chọn đủ các phương án đúng và không chọn phương án nào khác.
+            </p>
+          {% endif %}
           {% for option in question.options %}
             <label>
               <input

@@ -103,3 +103,63 @@ def test_a_quiz_shows_and_grades_every_question_type(type_key, keypair):
 
     assert response.status_code == 200, response.content
     assert Result.objects.get().score == scoring["max_score"]
+
+
+# E16-F02: the same words on the quiz page and on the exam page
+# (linuxlab/exam/tests/test_question_types.py holds the same sentences).
+GUIDANCE = {
+    "multiple_choice": [
+        "Em chọn tất cả các phương án đúng.",
+        "Câu này chỉ được điểm khi em chọn đủ các phương án đúng và không chọn phương án nào khác.",
+    ],
+    "numeric": [
+        "Dùng dấu phẩy hoặc dấu chấm để viết phần thập phân.",
+        "Không dùng dấu phân cách hàng nghìn.",
+        "Ví dụ: một nghìn viết 1000, một phẩy năm viết 1,5 hoặc 1.5; viết 1.000 sẽ được hiểu là 1.",
+    ],
+}
+
+
+def _quiz_page(type_key, keypair):
+    content, answer_key, scoring, _inputs, _right = QUESTIONS[type_key]
+    world = build_quiz_world(type_key, content, answer_key, scoring)
+    activate_package(_stage(world, *keypair))
+    client = Client()
+    attempt = _start_attempt(client, world)
+    page = " ".join(client.get(_attempt_url(attempt)).content.decode().split())
+    return world, client, attempt, page
+
+
+@pytest.mark.parametrize("type_key", sorted(QUESTIONS))
+@override_settings(**_NODE_SETTINGS)
+def test_the_quiz_page_says_how_a_question_is_answered_and_graded(type_key, keypair):
+    _world, _client, _attempt, page = _quiz_page(type_key, keypair)
+
+    for sentence in GUIDANCE.get(type_key, []):
+        assert sentence in page
+    assert page.count("data-guidance=") == (1 if type_key in GUIDANCE else 0)
+    assert (f'data-guidance="{type_key}"' in page) == (type_key in GUIDANCE)
+
+
+@pytest.mark.parametrize("written", ["bảy", "1.000,50", "1,000.50", "1 000"])
+@override_settings(**_NODE_SETTINGS)
+def test_what_is_not_a_number_earns_nothing_in_a_quiz_and_its_page_says_so(written, keypair):
+    world, client, attempt, page = _quiz_page("numeric", keypair)
+    assert "Nội dung không phải là một số được tính là trả lời sai." in page
+
+    response = client.post(
+        _attempt_submit_url(attempt),
+        {
+            "responses": [
+                {
+                    "question_public_id": str(world["question"].public_id),
+                    "question_version": world["question_version"].version,
+                    "answer_number": written,
+                }
+            ]
+        },
+        content_type="application/json",
+    )
+
+    assert response.status_code == 200, response.content
+    assert Result.objects.get().score == 0

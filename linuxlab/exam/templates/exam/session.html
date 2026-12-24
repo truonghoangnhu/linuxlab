@@ -72,10 +72,17 @@
                   Trả lời bằng một số:
                   <input type="text" inputmode="decimal" name="{{ question.question_public_id }}" value="{{ question.text }}" maxlength="27" autocomplete="off">
                 </label>
-                <p><small>Phần thập phân viết sau dấu phẩy hoặc dấu chấm; không viết dấu ngăn cách hàng nghìn.</small></p>
+                <p data-guidance="numeric">
+                  Dùng dấu phẩy hoặc dấu chấm để viết phần thập phân. Không dùng dấu phân cách hàng nghìn.
+                  Ví dụ: một nghìn viết 1000, một phẩy năm viết 1,5 hoặc 1.5; viết 1.000 sẽ được hiểu là 1.
+                  Nội dung không phải là một số thì không được lưu và không thay thế câu trả lời đã lưu trước đó.
+                </p>
               {% else %}
                 {% if question.type == "multiple_choice" %}
-                  <p>Em chọn tất cả các phương án đúng.</p>
+                  <p data-guidance="multiple_choice">
+                    Em chọn tất cả các phương án đúng.
+                    Câu này chỉ được điểm khi em chọn đủ các phương án đúng và không chọn phương án nào khác.
+                  </p>
                 {% endif %}
                 <ol type="A">
                   {% for choice in question.choices %}
@@ -226,20 +233,38 @@
 
         // Questions whose latest answer the Node would not take.
         var notTaken = {};
+        // Questions with something typed that has not been sent yet.
+        var typing = {};
+        // Whether the last try to reach the Node failed.
+        var unreachable = false;
 
         var waitingFor = function (question) {
           return queue.some(function (save) { return save.question_public_id === question; });
         };
 
-        var showQueue = function (unreachable) {
-          if (queue.length === 0) {
-            saveStatus.textContent = "Mọi câu trả lời đã được lưu.";
-          } else if (unreachable) {
-            saveStatus.textContent = "Chưa nối được tới máy chủ. Em cứ làm tiếp: " +
-              queue.length + " câu trả lời đang chờ lưu.";
-          } else {
-            saveStatus.textContent = "Đang lưu…";
+        // What the page says about saving as a whole. That every answer
+        // is saved is said only when nothing is being typed, nothing
+        // waits to be sent or is on its way, and the Node refused none.
+        var showStatus = function () {
+          var said = [];
+          var refused = Object.keys(notTaken).length;
+          if (queue.length > 0 || sending) {
+            said.push(
+              unreachable ?
+                "Chưa nối được tới máy chủ. Em cứ làm tiếp: " + queue.length +
+                  " câu trả lời đang chờ kết nối để lưu." :
+                "Đang lưu…"
+            );
+          } else if (Object.keys(typing).length > 0) {
+            said.push("Đang nhập câu trả lời…");
           }
+          if (refused > 0) {
+            said.push(
+              "Có " + refused + " câu trả lời chưa lưu được. " +
+                "Em hãy kiểm tra lại câu có dòng “Không lưu được”."
+            );
+          }
+          saveStatus.textContent = said.length > 0 ? said.join(" ") : "Mọi câu trả lời đã được lưu.";
         };
 
         var pump = function () {
@@ -250,12 +275,13 @@
           var save = queue[0];
           var controller = window.AbortController ? new AbortController() : null;
           var timer = controller ? window.setTimeout(function () { controller.abort(); }, 8000) : null;
-          var finish = function (delay, unreachable) {
+          var finish = function (delay, failed) {
             if (timer) {
               window.clearTimeout(timer);
             }
             sending = false;
-            showQueue(unreachable);
+            unreachable = failed;
+            showStatus();
             window.setTimeout(pump, delay);
           };
 
@@ -294,7 +320,9 @@
                   mark(
                     save.question_public_id,
                     "answer_number" in save.value ?
-                      "Không lưu được: em hãy viết một số" : "Không lưu được"
+                      "Không lưu được: em hãy viết một số. " +
+                        "Câu trả lời đã lưu trước đó vẫn được giữ." :
+                      "Không lưu được"
                   );
                 }
                 finish(0, false);
@@ -321,7 +349,8 @@
           if (queue.length > 0) {
             event.preventDefault();
             note.textContent = "Còn " + queue.length + " câu trả lời chưa lưu xong. " +
-              "Hãy chờ dòng “Mọi câu trả lời đã được lưu” rồi bấm Nộp bài lần nữa.";
+              "Hãy chờ tới khi dòng trạng thái ở đầu bài không còn báo đang lưu " +
+              "rồi bấm Nộp bài lần nữa.";
             return;
           }
           // The question below takes the focus away by itself: that is
@@ -380,14 +409,13 @@
             save_id: newSaveId()
           });
           mark(question, "Đang lưu…");
-          showQueue(false);
+          showStatus();
           pump();
         };
 
         // What is typed is saved when the candidate leaves the field, and
         // also a moment after they stop typing: a power cut or the end of
         // the time must not take an answer that is on the screen.
-        var typing = {};
         var saveTyped = function (question) {
           window.clearTimeout(typing[question].timer);
           var article = typing[question].article;
@@ -409,6 +437,7 @@
             article: article,
             timer: window.setTimeout(function () { saveTyped(question); }, 1500)
           };
+          showStatus();
         });
 
         paper.addEventListener("change", function (event) {

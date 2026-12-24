@@ -29,8 +29,10 @@ score / `max_score`. In a learning quiz the scores are added as they are.
 ## How each type is graded
 
 - **`multiple_choice`** — right only with exactly the correct options;
-  anything else earns 0. The page says to pick every correct option, not
-  how many there are.
+  anything else earns 0: no part marks, no negative marks, and the order
+  of ticking does not matter. The exam page and the quiz page both say to
+  pick every correct option and that only the exact set earns the points;
+  neither says how many there are.
 - **`true_false_four`** — the score depends on how many of the four
   statements are right. `score_by_right_statements` is the scale: five
   whole numbers for 0, 1, 2, 3 and 4 right statements, from 0 up to
@@ -51,9 +53,11 @@ score / `max_score`. In a learning quiz the scores are added as they are.
   added by publishing a corrected version and regrading.
 - **`numeric`** — right when it is within `tolerance` of `value`, both
   ends included (`"tolerance": "0"` for an exact number). A comma and a
-  point are both the decimal mark, so `1.000` is one, not one thousand;
-  the exam page says not to write a thousands separator. Up to 15 digits
-  before the mark and 10 after it.
+  point are both the decimal mark, so `1.000` and `1,000` are one, not
+  one thousand, and one thousand is written `1000`. A number with both
+  marks (`1.000,50`, `1,000.50`) is not a number. The exam page and the
+  quiz page both say so, with examples. Up to 15 digits before the mark
+  and 10 after it.
 
 An essay is not among them: it needs marking by hand.
 
@@ -65,6 +69,19 @@ question is not saved; the page says so beside the question and again when
 the candidate hands in, and the last number saved stays the answer. A
 text field that was emptied, or a `multiple_choice` question with every
 box unticked, counts as answered and earns 0.
+
+The line at the top of the paper says where saving stands as a whole. It
+says “Mọi câu trả lời đã được lưu.” only when nothing is being typed,
+nothing waits to be sent or is on its way, and the Node refused nothing.
+Otherwise it says what is open: “Đang nhập câu trả lời…”, “Đang lưu…”,
+“Chưa nối được tới máy chủ … N câu trả lời đang chờ kết nối để lưu”, and
+“Có N câu trả lời chưa lưu được” for answers the Node refused.
+
+## On the quiz page
+
+A learning quiz is sent in one piece when the learner presses Submit, so
+nothing is saved on the way. Text that is not a number in a `numeric`
+question is graded as a wrong answer; the page says so.
 
 ## Before the first exam with a new type
 

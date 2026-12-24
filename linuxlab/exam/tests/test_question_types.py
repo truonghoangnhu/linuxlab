@@ -230,6 +230,66 @@ def test_each_type_gets_the_inputs_it_needs(at_work, world):
         assert four.count(f'data-statement="{statement["id"]}"') == 2
 
 
+# E16-F02: the same words on the exam page and on the quiz page
+# (linuxlab/sync/tests/test_activity_question_types.py holds the same sentences).
+GUIDANCE = {
+    "multiple_choice": [
+        "Em chọn tất cả các phương án đúng.",
+        "Câu này chỉ được điểm khi em chọn đủ các phương án đúng và không chọn phương án nào khác.",
+    ],
+    "numeric": [
+        "Dùng dấu phẩy hoặc dấu chấm để viết phần thập phân.",
+        "Không dùng dấu phân cách hàng nghìn.",
+        "Ví dụ: một nghìn viết 1000, một phẩy năm viết 1,5 hoặc 1.5; viết 1.000 sẽ được hiểu là 1.",
+        "Nội dung không phải là một số thì không được lưu và không thay thế câu trả lời đã lưu trước đó.",
+    ],
+}
+
+
+def test_the_page_says_how_a_question_is_answered_and_graded(at_work, world):
+    page = _page(at_work, world)
+
+    for type_key, question in world.key.items():
+        article = _article(page, question)
+        for sentence in GUIDANCE.get(type_key, []):
+            assert sentence in article
+        assert (f'data-guidance="{type_key}"' in article) == (type_key in GUIDANCE)
+        assert article.count("data-guidance=") == (1 if type_key in GUIDANCE else 0)
+
+
+@pytest.mark.parametrize(
+    ("written", "taken"),
+    [
+        ("1", True),
+        ("1.0", True),
+        ("1.000", True),
+        ("1,000", True),
+        ("1000", True),
+        ("1234.56", True),
+        ("1234,56", True),
+        ("1.000,50", False),
+        ("1,000.50", False),
+    ],
+)
+def test_a_number_is_taken_or_refused_as_the_page_says(world, written, taken):
+    """The examples of the guidance: a mark for decimals, never one for
+    thousands."""
+    world.start()
+    if taken:
+        _save(world, "numeric", {"answer_number": written})
+        assert current_answers(world.attempt("001"))[world.key["numeric"]] == {
+            "answer_number": written
+        }
+    else:
+        _save(world, "numeric", {"answer_number": "7"})
+        with pytest.raises(SaveRefused):
+            _save(world, "numeric", {"answer_number": written})
+        # The last number taken stays the answer.
+        assert current_answers(world.attempt("001"))[world.key["numeric"]] == {
+            "answer_number": "7"
+        }
+
+
 def test_no_key_and_no_scoring_rule_is_anywhere_on_the_page_or_in_the_paper(at_work, world):
     page = _page(at_work, world)
     paper = json.dumps(candidate_paper(world.attempt("001")), ensure_ascii=False)
