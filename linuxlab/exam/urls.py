@@ -1,5 +1,10 @@
 from django.urls import path
 
+from linuxlab.exam.readiness_views import (
+    CandidateDeviceCheckView,
+    CandidateDeviceTrialView,
+    CandidateHelpView,
+)
 from linuxlab.exam.staff_views import (
     CandidateHistoryView,
     InvigilatorBoardView,
@@ -41,6 +46,21 @@ urlpatterns = [
         "exam/<uuid:session_public_id>/signals/",
         CandidateSignalsView.as_view(),
         name="exam-session-signals",
+    ),
+    path(
+        "exam/<uuid:session_public_id>/device-check/",
+        CandidateDeviceCheckView.as_view(),
+        name="exam-session-device-check",
+    ),
+    path(
+        "exam/<uuid:session_public_id>/device-trial/",
+        CandidateDeviceTrialView.as_view(),
+        name="exam-session-device-trial",
+    ),
+    path(
+        "exam/<uuid:session_public_id>/help/",
+        CandidateHelpView.as_view(),
+        name="exam-session-help",
     ),
     path("exam/<uuid:session_public_id>/staff/", StaffSignInView.as_view(), name="exam-staff-sign-in"),
     path(

@@ -8,6 +8,12 @@ labelled M01 -- and a test that needs another machine registers it with
 Transport (Phase 2 backlog E11; ADR-019 point 6): exam routes answer only
 over TLS, so every test client of these tests speaks HTTPS. A test about
 plain HTTP sets `plain_http = True` on its client.
+
+The check of the machine (Phase 2 backlog E17; requirement R15): a
+machine is given the paper only after its page has reported what it
+measured, which a test client does not do. So in these tests every
+machine counts as checked; the tests about the check itself
+(test_device_check_and_help.py) take that back.
 """
 
 import secrets
@@ -47,3 +53,8 @@ def over_tls(monkeypatch):
         return original(self, method, path, *args[:2], **kwargs)
 
     monkeypatch.setattr(RequestFactory, "generic", generic)
+
+
+@pytest.fixture(autouse=True)
+def machines_pass_the_check(monkeypatch):
+    monkeypatch.setattr("linuxlab.exam.readiness.machine_checked", lambda sign_in: True)

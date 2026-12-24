@@ -10,12 +10,18 @@ candidate has answered, not what.
 A lost focus, a refused second sign-in and the like are signals. They
 are shown as what the Node noted, never as a finding against anyone
 (ADR-020 point 2).
+
+The board also says whether each candidate's machine passed its check,
+whether the candidate completed the trial of mouse and keyboard, and who
+is asking for help (backlog E17; requirements R15, R16, R26).
 """
 
 from django.db.models import Count
 
 from linuxlab.exam.clock import advance_clock, remaining_seconds
+from linuxlab.exam.device_checks import device_readiness
 from linuxlab.exam.events import ACTOR_ACCOUNT, ACTOR_CANDIDATE
+from linuxlab.exam.help_requests import open_help_requests
 from linuxlab.exam.models import (
     ExamAttempt,
     ExamCandidate,
@@ -70,8 +76,11 @@ def session_board(session, *, actor, now=None):
     status ("not_signed_in", "waiting", "in_progress", "paused",
     "submitted", "time_up"), the time left, how many questions are
     answered, whether contact is lost and since when, how often the page
-    was left, and whether the candidate was allowed to move and has not
-    signed in again yet.
+    was left, whether the candidate was allowed to move and has not
+    signed in again yet; whether the machine they sit at passed its check
+    ("device_check": "passed", "failed" with "device_problems", or ""),
+    when they completed the trial of mouse and keyboard, and since when
+    they have been asking for help.
     """
     acting_role(actor, "exam.session.view", session)
     advance_clock(session, now=now)
@@ -85,6 +94,8 @@ def session_board(session, *, actor, now=None):
         .annotate(questions=Count("question_public_id", distinct=True))
     )
     signals = _signals_by_candidate(current)
+    readiness = device_readiness(current)
+    asking = open_help_requests(current)
     questions = sum(len(section["items"]) for section in current.exam_version.payload["sections"])
 
     rows = []
@@ -92,6 +103,7 @@ def session_board(session, *, actor, now=None):
         attempt = attempts.get(candidate.pk)
         left_page, last_left_page_at, away_now = signals.get(candidate.public_id, (0, None, False))
         in_progress = attempt is not None and attempt.state == ExamAttempt.State.IN_PROGRESS
+        machine = readiness.get(candidate.public_id, {})
         rows.append(
             {
                 "candidate_public_id": candidate.public_id,
@@ -115,6 +127,10 @@ def session_board(session, *, actor, now=None):
                     and attempt.state != ExamAttempt.State.ENDED
                     and candidate.active_client is None
                 ),
+                "device_check": machine.get("check", ""),
+                "device_problems": machine.get("problems", []),
+                "device_trial_at": machine.get("trial_at"),
+                "help_requested_at": asking.get(candidate.public_id),
             }
         )
     return {

@@ -210,10 +210,12 @@ def test_the_log_tells_the_whole_story_without_a_gap_and_cannot_be_changed(playe
     ]
     expected = [
         ("candidate.signed_in", "candidate", "M12", ""),
+        ("client.device_checked", "candidate", "M12", ""),
         ("attempt.started", "system", "", ""),
         ("candidate.contact_lost", "system", "", ""),
         ("candidate.move_allowed", "account", "", "mất điện máy M12"),
         ("candidate.signed_in", "candidate", "M31", ""),
+        ("client.device_checked", "candidate", "M31", ""),
         ("attempt.time_extended", "account", "", "thời gian mất do sự cố T+18:40 → T+21:30"),
         ("attempt.ended", "candidate", "M31", ""),
         ("client.revoked_request_refused", "system", "M12", ""),

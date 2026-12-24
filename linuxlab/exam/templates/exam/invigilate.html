@@ -25,6 +25,10 @@
     Cột “Tín hiệu rời cửa sổ” và dòng “Mất liên lạc” là tín hiệu do máy ghi nhận,
     không phải bằng chứng gian lận. Việc nhắc nhở, tạm dừng hay xử lý khác do cán bộ quyết định.
   </p>
+  <p>
+    Cột “Kiểm tra máy” là kết quả máy của thí sinh tự đo trước khi nhận đề; máy không đạt không
+    được nhận đề. Dòng “Cần trợ giúp” còn hiện cho tới khi cán bộ bấm “Đã trợ giúp xong”.
+  </p>
 
   {% if can_command %}
     <h2>Lệnh cho cả ca</h2>
@@ -59,6 +63,9 @@
         <button type="submit" name="command" value="pause">Tạm dừng</button>
         <button type="submit" name="command" value="resume">Cho làm tiếp</button>
         <button type="submit" name="command" value="allow_move">Cho đổi máy</button>
+      </p>
+      <p>
+        <button type="submit" name="command" value="resolve_help">Đã trợ giúp xong</button>
       </p>
     </form>
     <p><a href="{{ workstation_url }}">Đăng ký máy đang ngồi làm máy trạm</a></p>

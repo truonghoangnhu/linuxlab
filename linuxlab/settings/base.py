@@ -135,6 +135,15 @@ LINUXLAB_EXAM_STAFF_ACCESS_DAYS_AFTER_CLOSE = 7
 # lasts. A machine is registered once, not before every session.
 LINUXLAB_EXAM_WORKSTATION_COOKIE_DAYS = 365
 
+# Requirement R15: what a candidate's machine has to meet before it is
+# given the paper -- the smallest screen, the slowest answer of the Node
+# as the machine measures it, and how far its clock may be from the
+# Node's. A machine that misses one is told why and gets no paper.
+LINUXLAB_EXAM_DEVICE_MIN_SCREEN_WIDTH = 1024
+LINUXLAB_EXAM_DEVICE_MIN_SCREEN_HEIGHT = 720
+LINUXLAB_EXAM_DEVICE_MAX_ROUND_TRIP_MS = 1000
+LINUXLAB_EXAM_DEVICE_MAX_CLOCK_SKEW_SECONDS = 300
+
 # ADR-019 point 4: an exam package stays locked on its Node until this
 # many minutes before the planned opening time of the session. The time
 # is written into the package's signed manifest when it is built.

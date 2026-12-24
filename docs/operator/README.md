@@ -53,6 +53,13 @@ exporting the signed record of a closed session, verifying it and reading
 one candidate from it with no database, and comparing it with what
 Central received.
 
+## I'm invigilating an exam session
+
+[exam-room-readiness.md](exam-room-readiness.md) — the check of each
+candidate's machine before the paper and what to do with a machine that
+fails it, the device trial, and a candidate's request for help on the
+invigilator's screen.
+
 ## I need to back up or recover a deployment
 
 [backup-restore.md](backup-restore.md) — database dump/restore procedure,

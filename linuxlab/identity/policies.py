@@ -36,6 +36,7 @@ _EXAM_SESSION_ROLE_ACTIONS = {
         "exam.paper.release",
         "exam.attempt.extend_time",
         "exam.candidate.move",
+        "exam.candidate.assist",
         "exam.session.pause",
         "exam.session.collect",
         "exam.session.close",

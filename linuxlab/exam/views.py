@@ -3,7 +3,11 @@ candidate signs in (Phase 2 backlog E5), and the candidate's own page of
 the session with its status (E7) -- waiting for the paper, the paper with
 the time left, or the notice that the attempt has ended -- the endpoint
 that saves each answer as it is given (E8), the one that hands the paper
-in (E9), and the one the page reports its own signals to (E10).
+in (E9), and the one the page reports its own signals to (E10). Before
+the paper the page checks its machine and offers a trial of mouse and
+keyboard, and it carries a button to ask for help (E17): what the page
+shows of those is decided in linuxlab.exam.readiness, and their endpoints
+are in linuxlab.exam.readiness_views.
 
 A browser is the candidate's client only while its server-side session
 holds the client identifier the last sign-in drew (ADR-018 point 3).
@@ -32,6 +36,7 @@ from linuxlab.exam.access import (
 from linuxlab.exam.attempts import AttemptStateError, get_attempt, hand_in_attempt
 from linuxlab.exam.clock import advance_clock, candidate_paper, remaining_seconds
 from linuxlab.exam.models import ExamAttempt, ExamSession
+from linuxlab.exam.readiness import readiness_context
 from linuxlab.exam.responses import (
     REFUSED_INVALID,
     REFUSED_NOT_IN_PROGRESS,
@@ -213,7 +218,8 @@ class CandidateSessionView(View):
     session. Anyone else is sent to check-in. The questions are on the
     page only while the candidate's attempt is in progress (R13) -- not
     before the paper, not while the attempt is paused (R25), not after
-    the end."""
+    the end -- and only on a machine that passed its check (R15): until
+    then the page is the check, and says what the machine misses."""
 
     def get(self, request, session_public_id):
         if not getattr(settings, "LINUXLAB_CAN_CONDUCT_EXAMS", False):
@@ -234,7 +240,8 @@ class CandidateSessionView(View):
                 "exam-session-status", kwargs={"session_public_id": session.public_id}
             ),
         }
-        if attempt.state == ExamAttempt.State.IN_PROGRESS:
+        context |= readiness_context(request.session[_SESSION_KEY], session, candidate, attempt)
+        if attempt.state == ExamAttempt.State.IN_PROGRESS and not context["needs_check"]:
             context["paper"] = _with_answers(candidate_paper(attempt), current_answers(attempt))
             context["remaining_seconds"] = remaining_seconds(attempt)
             context["responses_url"] = reverse(

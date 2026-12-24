@@ -17,8 +17,75 @@
     {% endif %}
   </dl>
 
-  {% if state == "waiting" %}
+  {% if needs_check %}
+    <section id="linuxlab-exam-device-check" data-check-url="{{ device_check_url }}" data-status-url="{{ status_url }}">
+      {% csrf_token %}
+      <h2>Kiểm tra máy</h2>
+      <p>
+        Trước khi nhận đề, máy em đang ngồi được kiểm tra: trình duyệt, màn hình, kết nối tới
+        máy chủ của phòng thi và đồng hồ. Máy đạt thì trang này tự chuyển tiếp.
+      </p>
+      {% if state == "in_progress" %}
+        <p>
+          Đề đã được phát và thời gian làm bài đang chạy. Nếu máy không đạt, em bấm
+          “Cần trợ giúp” ngay để giám thị xử lý.
+        </p>
+      {% endif %}
+      <p id="linuxlab-exam-device-check-note" role="status">Đang kiểm tra máy…</p>
+      <ul id="linuxlab-exam-device-check-problems"></ul>
+      <button type="button" id="linuxlab-exam-device-check-again" hidden>Kiểm tra lại</button>
+      <noscript>
+        <p>
+          <strong>Trình duyệt này đang tắt JavaScript nên không làm bài được.</strong>
+          Em hãy giơ tay báo giám thị.
+        </p>
+      </noscript>
+    </section>
+  {% elif state == "waiting" %}
     <p>Em đã đăng nhập. Hãy kiểm tra thông tin trên và chờ giám thị phát đề.</p>
+    {% if trial_done %}
+      <p>Em đã hoàn thành bài thử thiết bị. Hãy chờ giám thị phát đề.</p>
+    {% else %}
+      <section id="linuxlab-exam-device-trial" data-trial-url="{{ device_trial_url }}">
+        {% csrf_token %}
+        <h2>Bài thử thiết bị</h2>
+        <p>
+          Trong lúc chờ phát đề, em hãy thử chuột và bàn phím của máy này.
+          Bài thử này không tính điểm và không ảnh hưởng tới bài làm.
+          Nếu có bước nào không làm được, em bấm “Cần trợ giúp”.
+        </p>
+        <ol>
+          <li>
+            Dùng chuột bấm vào ô có chữ <strong>C</strong>:
+            <button type="button" data-trial-choice="A">A</button>
+            <button type="button" data-trial-choice="B">B</button>
+            <button type="button" data-trial-choice="C">C</button>
+            <button type="button" data-trial-choice="D">D</button>
+            <strong data-trial-done="mouse"></strong>
+          </li>
+          <li>
+            <label for="linuxlab-exam-trial-text">Gõ lại dòng chữ <strong>Linux 2026</strong> vào ô này:</label>
+            <input id="linuxlab-exam-trial-text" size="20" maxlength="40" autocomplete="off" spellcheck="false">
+            <strong data-trial-done="typing"></strong>
+          </li>
+          <li>
+            Bấm chuột vào khung dưới đây rồi nhấn lần lượt từng phím được nêu trong khung:
+            <div id="linuxlab-exam-trial-keys" tabindex="0" style="border: 1px solid; padding: 0.5em;">
+              <span data-trial-key="Enter">Enter</span> ·
+              <span data-trial-key=" ">Phím cách</span> ·
+              <span data-trial-key="Backspace">Backspace (xoá lùi)</span> ·
+              <span data-trial-key="Tab">Tab</span> ·
+              <span data-trial-key="ArrowUp">↑</span> ·
+              <span data-trial-key="ArrowDown">↓</span> ·
+              <span data-trial-key="ArrowLeft">←</span> ·
+              <span data-trial-key="ArrowRight">→</span>
+            </div>
+            <strong data-trial-done="keys"></strong>
+          </li>
+        </ol>
+        <p id="linuxlab-exam-device-trial-note" role="status"></p>
+      </section>
+    {% endif %}
   {% elif state == "in_progress" %}
     <p>
       Thời gian còn lại:
@@ -69,6 +136,15 @@
     <p>Em đã nộp bài. Bài làm của em đã được niêm phong.</p>
   {% else %}
     <p>Đã hết giờ làm bài. Bài làm của em đã được thu.</p>
+  {% endif %}
+
+  {% if help_url %}
+    <div id="linuxlab-exam-help" data-help-url="{{ help_url }}">
+      {% csrf_token %}
+      <hr>
+      <button type="button">Cần trợ giúp</button>
+      <span id="linuxlab-exam-help-note" role="status">{% if help_open %}Em đã báo cần trợ giúp. Hãy ngồi tại chỗ, giám thị sẽ tới.{% endif %}</span>
+    </div>
   {% endif %}
 
   <div id="linuxlab-exam-status" data-state="{{ state }}" data-status-url="{{ status_url }}"></div>
@@ -321,6 +397,214 @@
       // While waiting -- for the paper, or for a pause to end -- the page
       // asks often, so that it changes within seconds of the command.
       window.setInterval(ask, state === "in_progress" ? 15000 : 3000);
+    })();
+  </script>
+  <script>
+    (function () {
+      // The check of the machine, the trial of mouse and keyboard and the
+      // request for help. Written for old browsers too -- no fetch, no
+      // Promise -- so that a machine that is not fit still reports it
+      // and can still ask for help.
+      function send(method, url, token, body, done) {
+        var request = new XMLHttpRequest();
+        var answered = false;
+        var answer = function (status, text) {
+          if (!answered) {
+            answered = true;
+            done(status, text);
+          }
+        };
+        request.open(method, url, true);
+        request.timeout = 8000;
+        if (token) {
+          request.setRequestHeader("Content-Type", "application/json");
+          request.setRequestHeader("X-CSRFToken", token);
+        }
+        request.onload = function () { answer(request.status, request.responseText); };
+        request.onerror = function () { answer(0, ""); };
+        request.ontimeout = function () { answer(0, ""); };
+        request.send(body);
+      }
+
+      function tokenOf(box) {
+        return box.querySelector("[name=csrfmiddlewaretoken]").value;
+      }
+
+      function parsed(text) {
+        try {
+          return JSON.parse(text);
+        } catch (error) {
+          return null;
+        }
+      }
+
+      var UNREACHABLE = "Chưa nối được tới máy chủ của phòng thi. Em hãy giơ tay báo giám thị.";
+
+      var help = document.getElementById("linuxlab-exam-help");
+      if (help) {
+        var helpNote = document.getElementById("linuxlab-exam-help-note");
+        help.querySelector("button").addEventListener("click", function () {
+          helpNote.textContent = "Đang báo giám thị…";
+          send("POST", help.getAttribute("data-help-url"), tokenOf(help), "null", function (status) {
+            if (status === 200) {
+              helpNote.textContent = "Em đã báo cần trợ giúp. Hãy ngồi tại chỗ, giám thị sẽ tới.";
+            } else if (status === 403 || status === 409) {
+              window.location.reload();
+            } else {
+              helpNote.textContent = UNREACHABLE;
+            }
+          });
+        });
+      }
+
+      var check = document.getElementById("linuxlab-exam-device-check");
+      if (check) {
+        var checkNote = document.getElementById("linuxlab-exam-device-check-note");
+        var problems = document.getElementById("linuxlab-exam-device-check-problems");
+        var again = document.getElementById("linuxlab-exam-device-check-again");
+
+        var stop = function (text) {
+          checkNote.textContent = text;
+          again.hidden = false;
+        };
+
+        // How long the Node takes to answer: the best of three asks, so
+        // that one slow answer does not fail a machine.
+        var measure = function (asks, best, done) {
+          if (asks === 0) {
+            done(best);
+            return;
+          }
+          var asked = Date.now();
+          send("GET", check.getAttribute("data-status-url"), null, null, function (status) {
+            if (status === 403) {
+              window.location.reload();
+              return;
+            }
+            if (status !== 200) {
+              done(null);
+              return;
+            }
+            var took = Date.now() - asked;
+            measure(asks - 1, best === null || took < best ? took : best, done);
+          });
+        };
+
+        var runCheck = function () {
+          again.hidden = true;
+          problems.innerHTML = "";
+          checkNote.textContent = "Đang kiểm tra máy…";
+          measure(3, null, function (roundTrip) {
+            if (roundTrip === null) {
+              stop(UNREACHABLE);
+              return;
+            }
+            var report = {
+              screen_width: Math.round(window.screen.width),
+              screen_height: Math.round(window.screen.height),
+              round_trip_ms: Math.round(roundTrip),
+              client_time_ms: Date.now(),
+              features: {
+                fetch: typeof window.fetch === "function",
+                crypto: !!window.crypto && typeof window.crypto.getRandomValues === "function",
+                promise: typeof window.Promise === "function"
+              }
+            };
+            var url = check.getAttribute("data-check-url");
+            send("POST", url, tokenOf(check), JSON.stringify(report), function (status, text) {
+              var answer = status === 200 ? parsed(text) : null;
+              if (status === 403 || status === 409 || (answer && answer.passed)) {
+                window.location.reload();
+                return;
+              }
+              if (status === 0) {
+                stop(UNREACHABLE);
+                return;
+              }
+              if (!answer) {
+                stop("Không kiểm tra được máy này. Em hãy giơ tay báo giám thị.");
+                return;
+              }
+              for (var index = 0; index < answer.problems.length; index += 1) {
+                var item = document.createElement("li");
+                item.textContent = answer.problems[index].text;
+                problems.appendChild(item);
+              }
+              stop("Máy này chưa đạt điều kiện để làm bài. Em hãy bấm “Cần trợ giúp” báo giám thị.");
+            });
+          });
+        };
+
+        again.addEventListener("click", runCheck);
+        runCheck();
+      }
+
+      var trial = document.getElementById("linuxlab-exam-device-trial");
+      if (trial) {
+        var trialNote = document.getElementById("linuxlab-exam-device-trial-note");
+        var steps = { mouse: false, typing: false, keys: false };
+        var told = false;
+
+        var tell = function () {
+          send("POST", trial.getAttribute("data-trial-url"), tokenOf(trial), "null", function (status) {
+            if (status === 200) {
+              trialNote.textContent = "Em đã hoàn thành bài thử thiết bị. Hãy chờ giám thị phát đề.";
+            } else if (status === 403) {
+              window.location.reload();
+            } else {
+              // Not reachable right now: say it again shortly.
+              window.setTimeout(tell, 3000);
+            }
+          });
+        };
+
+        var done = function (step) {
+          steps[step] = true;
+          trial.querySelector('[data-trial-done="' + step + '"]').textContent = "✓ Được";
+          if (steps.mouse && steps.typing && steps.keys && !told) {
+            told = true;
+            tell();
+          }
+        };
+
+        trial.addEventListener("click", function (event) {
+          var choice = event.target.getAttribute("data-trial-choice");
+          if (choice === "C") {
+            done("mouse");
+          } else if (choice && !steps.mouse) {
+            trial.querySelector('[data-trial-done="mouse"]').textContent = "Chưa đúng ô, em bấm lại.";
+          }
+        });
+
+        var typed = document.getElementById("linuxlab-exam-trial-text");
+        typed.addEventListener("input", function () {
+          if (typed.value.replace(/^\s+|\s+$/g, "") === "Linux 2026") {
+            done("typing");
+          }
+        });
+
+        var keys = document.getElementById("linuxlab-exam-trial-keys");
+        var names = { Spacebar: " ", Up: "ArrowUp", Down: "ArrowDown", Left: "ArrowLeft", Right: "ArrowRight" };
+        keys.addEventListener("keydown", function (event) {
+          var key = names[event.key] || event.key;
+          var wanted = keys.querySelectorAll("[data-trial-key]");
+          var left = 0;
+          for (var index = 0; index < wanted.length; index += 1) {
+            if (wanted[index].getAttribute("data-trial-key") === key) {
+              // Tab would leave the box and the arrows would scroll the page.
+              event.preventDefault();
+              wanted[index].setAttribute("data-trial-pressed", "");
+              wanted[index].style.textDecoration = "line-through";
+            }
+            if (!wanted[index].hasAttribute("data-trial-pressed")) {
+              left += 1;
+            }
+          }
+          if (left === 0) {
+            done("keys");
+          }
+        });
+      }
     })();
   </script>
 </body>

@@ -323,6 +323,24 @@ class Scenario:
         )
         if answer.status != 303:
             raise RehearsalError(f"{number} could not sign in")
+        self.check_machine(machine)
+
+    def check_machine(self, machine):
+        """What the candidate's page does first on a machine: it reports
+        what it measured, and the Node finds the machine fit."""
+        machine.get(self.path())
+        answer = machine.post_json(
+            self.path("device-check/"),
+            {
+                "screen_width": 1366,
+                "screen_height": 768,
+                "round_trip_ms": 20,
+                "client_time_ms": int(self.clock.now().timestamp() * 1000),
+                "features": {"fetch": True, "crypto": True, "promise": True},
+            },
+        )
+        if answer.status != 200 or not json.loads(answer.text)["passed"]:
+            raise RehearsalError("a machine did not pass its check")
 
     def paper(self, machine):
         return _read_paper(machine.get(self.path()))

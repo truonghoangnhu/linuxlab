@@ -19,6 +19,9 @@
       <th>Đã trả lời</th>
       <th>Liên lạc</th>
       <th>Tín hiệu rời cửa sổ</th>
+      <th>Kiểm tra máy</th>
+      <th>Bài thử thiết bị</th>
+      <th>Trợ giúp</th>
       <th></th>
     </tr>
   </thead>
@@ -39,6 +42,21 @@
         <td>
           {% if row.left_page %}
             {{ row.left_page }} lần, gần nhất {{ row.last_left_page_at|date:"H:i:s" }}{% if row.away_now %}, <strong>hiện chưa trở lại</strong>{% endif %}
+          {% endif %}
+        </td>
+        <td>
+          {% if row.device_check == "passed" %}
+            Đạt
+          {% elif row.device_check == "failed" %}
+            <strong>Không đạt: {{ row.device_problems_label }}</strong>
+          {% elif row.status == "waiting" or row.status == "in_progress" or row.status == "paused" %}
+            Chưa kiểm tra
+          {% endif %}
+        </td>
+        <td>{% if row.device_trial_at %}Đã thử xong lúc {{ row.device_trial_at|date:"H:i:s" }}{% endif %}</td>
+        <td>
+          {% if row.help_requested_at %}
+            <strong>Cần trợ giúp từ {{ row.help_requested_at|date:"H:i:s" }}</strong>
           {% endif %}
         </td>
         <td><a href="{{ row.history_url }}">Lịch sử xử lý</a></td>
