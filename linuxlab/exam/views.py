@@ -201,10 +201,17 @@ def _with_answers(paper, answers):
     for section in paper["sections"]:
         for question in section["questions"]:
             answer = answers.get(question["question_public_id"])
-            selected = answer.get("selected_option_id") if isinstance(answer, dict) else None
             question["answered"] = answer is not None
+            # Each question type names its answer by a field of its own
+            # (linuxlab.assessment.providers); the others are not there.
+            answer = answer if isinstance(answer, dict) else {}
+            selected = answer.get("selected_option_ids", [answer.get("selected_option_id")])
+            values = answer.get("selected_values", {})
             for choice in question["choices"]:
-                choice["selected"] = choice["id"] == selected
+                choice["selected"] = choice["id"] in selected
+                choice["value"] = values.get(choice["id"])
+            question["value"] = answer.get("selected_value")
+            question["text"] = answer.get("answer_text", answer.get("answer_number", ""))
     return paper
 
 

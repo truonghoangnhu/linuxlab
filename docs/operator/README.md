@@ -45,6 +45,10 @@ exam sessions.
 building the encrypted exam package on Central, importing it on the Node,
 and unlocking it in the exam room with the unlock code.
 
+[question-types.md](question-types.md) — the question types of a paper or
+a quiz, how each is written and graded, and what to upgrade before using a
+new one.
+
 [exam-results.md](exam-results.md) — how sealed submissions reach Central,
 what Central keeps, and requeueing results after a long outage.
 

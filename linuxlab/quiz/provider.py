@@ -66,7 +66,11 @@ class AssessmentActivityProvider:
 
     config = {"questions": [{"question_public_id": "<uuid>", "question_version": 1}, ...]}
     submission = {"responses": [{"question_public_id": "<uuid>", "question_version": 1,
-                                  "selected_option_id": "..."}, ...]}
+                                  <the field of the question's type>}, ...]}
+
+    A response carries, beside the question it answers, the one field its
+    question type reads -- "selected_option_id" for single choice, and so on
+    (linuxlab.assessment.providers).
 
     Both schemas are exact allow-lists: config/reference fields beyond the
     ones above are rejected outright, so config can never become a second

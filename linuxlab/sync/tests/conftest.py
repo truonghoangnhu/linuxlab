@@ -9,9 +9,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from linuxlab.activities.models import ActivityDefinition
 from linuxlab.activities.registry import ActivityRegistry
 from linuxlab.activities.services import create_activity_version, publish_activity_version
+from linuxlab.assessment.default_registry import build_default_question_registry
 from linuxlab.assessment.models import Question
-from linuxlab.assessment.providers import SingleChoiceProvider
-from linuxlab.assessment.registry import QuestionRegistry
 from linuxlab.assessment.services import create_question_version, publish_question_version
 from linuxlab.content.models import LearningPathPage, LessonPage, ModulePage
 from linuxlab.publication.snapshots import publish_learning_path
@@ -33,21 +32,22 @@ def keypair():
     return private_key, private_key.public_key()
 
 
-def build_quiz_world():
+def build_quiz_world(
+    type_key="single_choice", content=CONTENT, answer_key=ANSWER_KEY, scoring=SCORING
+):
     """Publish a real LearningPath with one Lesson referencing one real
     published Assessment ActivityVersion (with one real published
     QuestionVersion dependency), and return everything a test might need,
     including the live LearningPathPage for republishing a newer version.
     """
-    question_registry = QuestionRegistry()
-    question_registry.register(SingleChoiceProvider())
+    question_registry = build_default_question_registry()
     question = Question.objects.create(name="Shell basics Q1")
     question_version = create_question_version(
         question,
-        type_key="single_choice",
-        content=CONTENT,
-        answer_key=ANSWER_KEY,
-        scoring=SCORING,
+        type_key=type_key,
+        content=content,
+        answer_key=answer_key,
+        scoring=scoring,
     )
     published_question = publish_question_version(question_version, question_registry)
 

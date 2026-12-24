@@ -15,6 +15,9 @@
         {% for option in question.options %}
           <li>{{ option.text }}</li>
         {% endfor %}
+        {% for statement in question.statements %}
+          <li>{{ statement.text }}</li>
+        {% endfor %}
       </ul>
     </section>
   {% endfor %}

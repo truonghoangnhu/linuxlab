@@ -481,11 +481,13 @@ def test_the_queue_command_refuses_what_it_cannot_do(running, settings):
 # --- the contract --------------------------------------------------------------------------
 
 
-def test_the_contract_is_registered_with_sync_by_the_exam_module():
-    contract = registry.get_current_sync_event_contract(EVENT_TYPE)
-
-    assert contract is results.SUBMISSION_SEALED_V1
-    assert (contract.schema_version, contract.expected_aggregate_type) == (1, "exam_submission")
+def test_both_versions_of_the_contract_are_registered_with_sync_by_the_exam_module():
+    for version, contract in ((1, results.SUBMISSION_SEALED_V1), (2, results.SUBMISSION_SEALED_V2)):
+        assert registry.get_sync_event_contract(EVENT_TYPE, version) is contract
+        assert (contract.schema_version, contract.expected_aggregate_type) == (
+            version,
+            "exam_submission",
+        )
 
 
 def test_the_contract_accepts_what_a_node_sends(running):

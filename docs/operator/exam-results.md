@@ -14,7 +14,7 @@ carries the submission's public id and content hash, the sealed record
 (the session, candidate and attempt public ids, the candidate's variant,
 the final answers, the sealing times) and the grading in force. It
 carries no candidate name, no exam number, no access code and no answer
-key.
+key. Text a candidate typed as an answer travels as they typed it.
 
 The list of fields is fixed at every depth — the sealed record, its
 variant, each answer, the saves, the grading and each graded question.
@@ -22,9 +22,14 @@ Central refuses an event that holds any other field, wherever it sits, or
 whose grading does not add up to its own items; such an event is rejected
 on arrival and becomes a `dead_letter` on the sending Node
 (`SYNC_DEAD_LETTER_REJECTED`), which points at a version mismatch or a
-fault on that Node, and is investigated, not requeued. Version 1 carries
-single-choice answers only; a choice id is whatever the published
-question holds — any non-blank text, of any length.
+fault on that Node, and is investigated, not requeued. A choice id is
+whatever the published question holds — any non-blank text, of any length.
+
+The event has two versions, which differ only in the answers they carry.
+Version 1 carries single-choice answers only. Version 2 carries the
+answers of every [question type](question-types.md). The Node sends each submission by
+version 1 when that is enough, so Central has to be upgraded before the
+first paper that uses another type, not before.
 
 The event is put in the Node's sync Outbox in the same database
 transaction that seals the attempt: a sealed submission and its queued

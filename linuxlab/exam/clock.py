@@ -189,6 +189,18 @@ def remaining_seconds(attempt, *, now=None):
     return max(0, math.ceil((attempt.deadline - now).total_seconds()))
 
 
+def choices_in_order(payload, choice_order):
+    """The parts of a question that its type lets a paper reorder -- the
+    options of a choice, the statements of a true/false question -- in the
+    order of a variant; none for a type without them. `payload` is the
+    question type's learner payload. A variant that does not name exactly
+    the question's parts is not shown at all: ValueError."""
+    parts = {part["id"]: part for part in payload.get("options", payload.get("statements", []))}
+    if set(parts) != set(choice_order):
+        raise ValueError("the variant does not match the choices of the question")
+    return [parts[choice_id] for choice_id in choice_order]
+
+
 def candidate_paper(attempt):
     """What the browser of this attempt's candidate may receive: the
     questions of their own variant, in its order, each with its choices in
@@ -197,8 +209,8 @@ def candidate_paper(attempt):
     progress.
 
     Returns {"sections": [{"questions": [{"number", "question_public_id",
-    "question_version", "points", "prompt", "choices": [{"id", "text"}]}]}]},
-    with questions numbered through the whole paper from 1.
+    "question_version", "points", "type", "prompt", "choices": [{"id",
+    "text"}]}]}]}, with questions numbered through the whole paper from 1.
     """
     if attempt.state != ExamAttempt.State.IN_PROGRESS:
         raise PaperNotAvailable(attempt.state)
@@ -213,20 +225,15 @@ def candidate_paper(attempt):
                 get_question_version(item["question_public_id"], item["question_version"]),
                 registry,
             )
-            # A type with choices lists them under "options"; they are
-            # shown in the order of this variant. A variant that does not
-            # name exactly the question's choices is not shown at all.
-            options = {option["id"]: option for option in payload.get("options", [])}
-            if set(options) != set(item["choice_order"]):
-                raise ValueError("the variant does not match the choices of the question")
             questions.append(
                 {
                     "number": number,
                     "question_public_id": item["question_public_id"],
                     "question_version": item["question_version"],
                     "points": item["points"],
+                    "type": payload["type"],
                     "prompt": payload["prompt"],
-                    "choices": [options[choice_id] for choice_id in item["choice_order"]],
+                    "choices": choices_in_order(payload, item["choice_order"]),
                 }
             )
         sections.append({"questions": questions})
