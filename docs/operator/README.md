@@ -48,6 +48,10 @@ and unlocking it in the exam room with the unlock code.
 [exam-results.md](exam-results.md) — how sealed submissions reach Central,
 what Central keeps, and requeueing results after a long outage.
 
+[exam-mode-kiosk.md](exam-mode-kiosk.md) — sessions at the `kiosk` level:
+the exam-mode profile of the workstations, their credentials, the day of
+the session, recovery, and the acceptance checklist for real machines.
+
 [exam-dossier.md](exam-dossier.md) — the Node's dossier signing key,
 exporting the signed record of a closed session, verifying it and reading
 one candidate from it with no database, and comparing it with what

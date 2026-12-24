@@ -1,0 +1,10 @@
+# The sleep and power keys and a closed lid do nothing during an exam.
+# (Holding the power button still switches the machine off: hardware.)
+
+[Unit]
+Description=LinuxLab exam mode: no sleep, no power key
+After=systemd-logind.service dbus.service
+
+[Service]
+ExecStart=/usr/bin/systemd-inhibit --mode=block --who=LinuxLab "--why=exam mode" --what=idle:sleep:handle-power-key:handle-suspend-key:handle-hibernate-key:handle-lid-switch /usr/bin/sleep infinity
+Restart=always

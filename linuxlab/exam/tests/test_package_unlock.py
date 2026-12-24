@@ -661,10 +661,6 @@ def _graded(payload):
     payload["session"]["purpose"] = "graded"
 
 
-def _kiosk(payload):
-    payload["session"]["protection_level"] = "kiosk"
-
-
 def _graded_at_kiosk(payload):
     payload["session"]["purpose"] = "graded"
     payload["session"]["protection_level"] = "kiosk"
@@ -706,7 +702,6 @@ def _same_number_twice(payload):
         _later_format,
         _earlier_format,
         _graded,
-        _kiosk,
         _graded_at_kiosk,
         _unknown_purpose,
         _unknown_level,
@@ -731,26 +726,20 @@ def test_a_graded_session_in_a_package_is_refused_with_the_reason(keys, central)
     assert "ADR-020 point 5" in str(refused)
 
 
-def test_the_conditions_installed_are_the_ones_of_the_package(keys, central, monkeypatch):
-    # The exam-mode profile of backlog E19 does not exist; this test
-    # pretends it does, because while a mock at the supervised level is
-    # the only pair accepted, an installed value cannot be told from a
-    # default.
-    monkeypatch.setattr(
-        "linuxlab.exam.conditions.AVAILABLE_PROTECTION_LEVELS",
-        frozenset({"supervised", "kiosk"}),
-    )
+def test_the_conditions_installed_are_the_ones_of_the_package(keys, central):
+    # The kiosk level is not the default of the column: it can only have
+    # come from the package.
     payload = copy.deepcopy(central.content.payload)
-    _graded_at_kiosk(payload)
+    payload["session"]["protection_level"] = "kiosk"
     built = _build(keys, central.content, payload=payload)
     package = _store(keys, built.package_bytes)
 
     session = unlock_exam_package(package, built.unlock_code, now=IN_TIME)
 
     stored = ExamSession.objects.get(pk=session.pk)
-    assert (stored.purpose, stored.protection_level) == ("graded", "kiosk")
+    assert (stored.purpose, stored.protection_level) == ("mock", "kiosk")
     unlocked = ExamEvent.objects.get(session=session, action="package.unlocked")
-    assert unlocked.details["purpose"] == "graded"
+    assert unlocked.details["purpose"] == "mock"
     assert unlocked.details["protection_level"] == "kiosk"
 
 

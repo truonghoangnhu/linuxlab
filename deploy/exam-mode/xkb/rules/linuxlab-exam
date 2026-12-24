@@ -1,0 +1,4 @@
+// Keyboard of LinuxLab exam mode: exactly the keys of symbols/linuxlab-exam.
+
+! model = keycodes                types     compat    symbols
+  *     = evdev+aliases(qwerty)   complete  complete  linuxlab-exam

@@ -17,6 +17,7 @@ CENTRAL_SERVICE = DEPLOY_ROOT / "systemd" / "linuxlab-central.service"
 NODE_SERVICE = DEPLOY_ROOT / "systemd" / "linuxlab-node.service"
 CENTRAL_CADDYFILE = DEPLOY_ROOT / "caddy" / "Caddyfile.central.example"
 NODE_CADDYFILE = DEPLOY_ROOT / "caddy" / "Caddyfile.node.example"
+NODE_KIOSK_CADDYFILE = DEPLOY_ROOT / "caddy" / "Caddyfile.node-kiosk.example"
 CENTRAL_ENV = DEPLOY_ROOT / "env" / "central.env.example"
 NODE_ENV = DEPLOY_ROOT / "env" / "node.env.example"
 
@@ -25,6 +26,7 @@ ALL_TEMPLATE_FILES = [
     NODE_SERVICE,
     CENTRAL_CADDYFILE,
     NODE_CADDYFILE,
+    NODE_KIOSK_CADDYFILE,
     CENTRAL_ENV,
     NODE_ENV,
 ]
@@ -166,11 +168,11 @@ def test_central_caddyfile_represents_https_requirement():
 # plain-HTTP classroom listener stays for lessons.
 
 
-def _node_caddy_site_blocks() -> dict:
+def _node_caddy_site_blocks(caddyfile=NODE_CADDYFILE) -> dict:
     """{site address: block body} of the Node Caddyfile example."""
     text = "\n".join(
         line
-        for line in NODE_CADDYFILE.read_text().splitlines()
+        for line in caddyfile.read_text().splitlines()
         if not line.strip().startswith("#")
     )
     return {
@@ -227,6 +229,42 @@ def test_node_caddyfile_never_overrides_the_forwarded_scheme():
 
     assert "X-Forwarded-Proto" not in directives
     assert "trusted_proxies" not in directives
+
+
+# --- sessions at the kiosk level (ADR-020 point 6) ------------------------
+
+
+def test_the_kiosk_caddyfile_serves_the_same_two_sites_as_the_plain_one():
+    kiosk = _node_caddy_site_blocks(NODE_KIOSK_CADDYFILE)
+
+    assert kiosk.keys() == _node_caddy_site_blocks().keys()
+    for body in kiosk.values():
+        assert re.search(r"reverse_proxy\s+127\.0\.0\.1:8000\b", body)
+        # As in the plain one: Caddy alone says whether TLS was used.
+        assert "X-Forwarded-Proto" not in body
+        assert "trusted_proxies" not in body
+
+
+def test_the_kiosk_site_asks_for_a_certificate_and_vouches_for_its_fingerprint():
+    sites = _node_caddy_site_blocks(NODE_KIOSK_CADDYFILE)
+    (named,) = [body for address, body in sites.items() if not address.startswith(":")]
+
+    assert "tls internal" in named
+    # Any other mode would keep invigilators out, or let an unverified
+    # certificate through.
+    assert re.search(r"mode verify_if_given$", named, re.MULTILINE)
+    assert "trusted_ca_cert_file" in named
+    assert (
+        "header_up X-LinuxLab-Kiosk-Fingerprint {http.request.tls.client.fingerprint}" in named
+    )
+    # The token itself is never in the file.
+    assert "header_up X-LinuxLab-Kiosk-Proxy {env.LINUXLAB_KIOSK_PROXY_TOKEN}" in named
+
+
+def test_the_plain_listener_passes_no_kiosk_header_on():
+    plain = _node_caddy_site_blocks(NODE_KIOSK_CADDYFILE)[":8080"]
+    for header in ("X-LinuxLab-Kiosk-Fingerprint", "X-LinuxLab-Kiosk-Proxy"):
+        assert f"header_up -{header}" in plain
 
 
 # --- Node classroom-LAN host contract -----------------------------------

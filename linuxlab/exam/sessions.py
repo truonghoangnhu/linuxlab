@@ -25,6 +25,7 @@ from django.utils import timezone
 from linuxlab.exam.attempts import end_due_attempts
 from linuxlab.exam.conditions import ProtectionLevel, Purpose, check_conditions
 from linuxlab.exam.events import record_event
+from linuxlab.exam.kiosk import needs_credential, verification_problem
 from linuxlab.exam.models import ExamAttempt, ExamCandidate, ExamSession
 from linuxlab.identity.models import RoleAssignment
 from linuxlab.identity.policies import can, granting_roles
@@ -56,6 +57,11 @@ _CANDIDATE_NUMBER = re.compile(r"[A-Z0-9-]{1,20}")
 class SessionStateError(ValueError):
     """The session is not in a state that allows the change: for example
     its roster is frozen, or it is already closed."""
+
+
+class KioskNotReady(SessionStateError):
+    """A session at the kiosk level is not opened on a Node that cannot
+    verify a kiosk credential: nobody could sign in."""
 
 
 class RosterError(ValueError):
@@ -96,8 +102,8 @@ def create_exam_session(
     `purpose` and `protection_level` are the conditions the session will
     be sat under (ADR-020 point 4). They are set here, once, and written
     to the first event of the session's log. SessionConditionsError when
-    the software runs no session under that pair -- today, anything but
-    a mock at the supervised level (ADR-020 point 5).
+    the software runs no session under that pair -- today, any graded
+    session (ADR-020 point 5).
     """
     planning_roles = granting_roles(actor, "exam.plan")
     if not planning_roles:
@@ -329,7 +335,9 @@ def open_session(session, *, actor):
 
     SessionConditionsError when the session's stored purpose and
     protection level are not a pair a session is run under: a graded
-    session is not opened at the supervised level (ADR-020 point 5)."""
+    session is not opened (ADR-020 point 5). KioskNotReady when the
+    session is at the kiosk level and this Node is not set up to verify a
+    workstation's credential: it stays planned, and keeps its level."""
     role = acting_role(actor, "exam.session.open", session)
     with transaction.atomic():
         locked_session = ExamSession.objects.select_for_update().get(pk=session.pk)
@@ -338,6 +346,10 @@ def open_session(session, *, actor):
         if locked_session.codes_issued_at is None:
             raise SessionStateError("the session has no access codes yet")
         check_conditions(locked_session.purpose, locked_session.protection_level)
+        if needs_credential(locked_session):
+            problem = verification_problem()
+            if problem:
+                raise KioskNotReady(f"this Node cannot verify kiosk credentials: {problem}")
         locked_session.state = ExamSession.State.OPEN
         locked_session.opened_at = timezone.now()
         locked_session.save(update_fields=["state", "opened_at"])

@@ -1,0 +1,12 @@
+# One look at whether every rule still holds. Not a daemon, and nothing
+# it finds leaves the workstation.
+
+[Unit]
+Description=LinuxLab exam mode: check the rules
+StartLimitIntervalSec=0
+# It may be the one that ends exam mode; that must not end it half-way.
+IgnoreOnIsolate=yes
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/linuxlab-exam-mode verify

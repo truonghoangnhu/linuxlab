@@ -9,6 +9,9 @@
   {% if registered %}
     <p>Máy này đã được đăng ký với tên <strong>{{ registered }}</strong>.</p>
     <p>Cán bộ đã được đăng xuất khỏi máy này. Từ đây máy dùng cho thí sinh.</p>
+    {% if kiosk_level %}
+      <p><a href="{% url 'exam-check-in' session_public_id=session.public_id %}">Mở trang đăng nhập của thí sinh</a></p>
+    {% endif %}
   {% else %}
     <p>
       Đặt tên cho chính máy đang ngồi, ví dụ M12. Tên này hiện trong nhật ký ca và trên màn hình

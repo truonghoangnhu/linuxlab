@@ -1,0 +1,7 @@
+[Unit]
+Description=LinuxLab exam mode: check the rules every 15 seconds
+
+[Timer]
+OnActiveSec=15
+OnUnitInactiveSec=15
+AccuracySec=1

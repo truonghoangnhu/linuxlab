@@ -39,15 +39,17 @@ from linuxlab.exam.invigilation import (
     pause_attempt,
     resume_attempt,
 )
+from linuxlab.exam.kiosk import needs_credential
 from linuxlab.exam.models import ExamAttempt, ExamCandidate, ExamSession
 from linuxlab.exam.sessions import (
+    KioskNotReady,
     SessionStateError,
     close_session,
     open_session,
     session_allows,
 )
 from linuxlab.exam.staff import display_name, session_staff, sign_in_staff, signed_in_staff
-from linuxlab.exam.views import _get_session, _not_conducting
+from linuxlab.exam.views import KIOSK_REASON_LABELS, _get_session, _not_conducting
 from linuxlab.exam.workstations import WORKSTATION_COOKIE, register_workstation
 
 # The server-side session holds only which account signed in as staff of
@@ -83,6 +85,7 @@ _ACTION_LABELS = {
     "submission.graded": "Chấm bài",
     "client.signal": "Tín hiệu từ trang làm bài",
     "client.revoked_request_refused": "Từ chối yêu cầu từ máy đã rời",
+    "kiosk.refused": "Từ chối máy không đáp ứng chế độ thi (kiosk)",
 }
 
 _SIGNAL_LABELS = {
@@ -106,8 +109,12 @@ _NOT_NOW = "Không thực hiện được lệnh này với trạng thái hiện
 _CANNOT_CLOSE = "Chưa đóng được ca: còn thí sinh đang làm bài hoặc đang tạm dừng."
 # ADR-020 point 5.
 _CONDITIONS_REFUSED = (
-    "Ca này chưa mở được: cho tới khi có chế độ thi ở máy trạm (kiosk), phần mềm chỉ mở "
-    "ca thi thử ở mức có giám thị và không mở ca lấy điểm."
+    "Ca này không mở được: phần mềm chỉ mở ca thi thử, ở mức có giám thị hoặc ở mức kiosk. "
+    "Ca lấy điểm chưa được phép ở bất kỳ mức nào."
+)
+_KIOSK_NOT_READY = (
+    "Chưa mở được ca: ca này ở mức kiosk nhưng máy chủ phòng thi chưa cấu hình xác minh máy thi. "
+    "Hãy báo người quản trị. Ca vẫn giữ nguyên mức kiosk."
 )
 
 
@@ -201,6 +208,8 @@ class WorkstationRegisterView(View):
     machine is a candidate's."""
 
     def _page(self, request, session, **context):
+        # The kiosk browser has no address bar: the page offers the way on.
+        context["kiosk_level"] = needs_credential(session)
         return render(request, "exam/workstation.html", {"session": session, **context})
 
     def get(self, request, session_public_id):
@@ -295,6 +304,7 @@ class InvigilatorScreenView(View):
             "protection_label": PROTECTION_LABELS.get(
                 session.protection_level, session.protection_level
             ),
+            "kiosk_level": needs_credential(session),
             # The services decide on every command; this only spares a
             # reader of the screen buttons that would be refused.
             "can_command": session_allows(staff, "exam.session.open", session),
@@ -401,6 +411,8 @@ class InvigilatorCommandView(View):
                     resume_attempt(attempt, actor=staff)
         except SessionConditionsError:
             return _CONDITIONS_REFUSED
+        except KioskNotReady:
+            return _KIOSK_NOT_READY
         except ValueError:
             # A state that does not allow the command (SessionStateError,
             # AttemptStateError) or a value the service refused.
@@ -451,6 +463,8 @@ def _note(entry):
         return _SIGNAL_LABELS.get(details.get("kind"), "")
     if entry["action"] == "client.revoked_request_refused":
         return _REFUSED_REQUEST_LABELS.get(details.get("request"), "")
+    if entry["action"] == "kiosk.refused":
+        return KIOSK_REASON_LABELS.get(details.get("reason"), "")
     if entry["action"] == "attempt.ended":
         return _STATUS_LABELS.get(details.get("reason"), "")
     return ""

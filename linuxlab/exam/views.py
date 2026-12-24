@@ -6,7 +6,9 @@ that saves each answer as it is given (E8), the one that hands the paper
 in (E9), and the one the page reports its own signals to (E10).
 
 A browser is the candidate's client only while its server-side session
-holds the client identifier the last sign-in drew (ADR-018 point 3).
+holds the client identifier the last sign-in drew (ADR-018 point 3), and
+in a session at the kiosk level only from a machine that presents its own
+kiosk credential on every request (E19; ADR-020 points 4 and 6).
 
 All exist only where LINUXLAB_CAN_CONDUCT_EXAMS is set (ADR-017 point 8).
 """
@@ -15,7 +17,13 @@ import json
 import uuid
 
 from django.conf import settings
-from django.http import Http404, HttpResponseForbidden, HttpResponseRedirect, JsonResponse
+from django.http import (
+    Http404,
+    HttpResponse,
+    HttpResponseForbidden,
+    HttpResponseRedirect,
+    JsonResponse,
+)
 from django.shortcuts import render
 from django.urls import reverse
 from django.views import View
@@ -31,6 +39,13 @@ from linuxlab.exam.access import (
 )
 from linuxlab.exam.attempts import AttemptStateError, get_attempt, hand_in_attempt
 from linuxlab.exam.clock import advance_clock, candidate_paper, remaining_seconds
+from linuxlab.exam.kiosk import (
+    NOT_REGISTERED,
+    KioskRefused,
+    needs_credential,
+    presented_credential,
+    session_problem,
+)
 from linuxlab.exam.models import ExamAttempt, ExamSession
 from linuxlab.exam.responses import (
     REFUSED_INVALID,
@@ -59,6 +74,23 @@ _REFUSALS = {
 }
 _REFUSAL_DEFAULT = "Số báo danh hoặc mã truy cập không đúng."
 
+# Which reason the browser was last refused for at the check-in of which
+# session, so that repeating it is not written down again.
+_KIOSK_NOTED_KEY = "linuxlab_exam_kiosk_refused"
+
+# What the machine is refused for at the kiosk level, for the person who
+# stands in front of it. Also on the history page of the invigilator.
+KIOSK_REASON_LABELS = {
+    "verification_not_configured": "máy chủ phòng thi chưa cấu hình xác minh máy thi",
+    "proxy_not_trusted": "yêu cầu không đi qua đúng cổng HTTPS của máy chủ phòng thi",
+    "not_registered": "máy chưa được đăng ký cho ca thi",
+    "credential_missing": "máy không xuất trình chứng thư máy thi",
+    "credential_unknown": "chứng thư máy thi không do máy chủ này cấp",
+    "credential_revoked": "chứng thư máy thi đã bị thu hồi",
+    "credential_expired": "chứng thư máy thi đã hết hạn hoặc chưa có hiệu lực",
+    "credential_other_workstation": "chứng thư máy thi là của một máy khác",
+}
+
 
 def _not_conducting():
     return HttpResponseForbidden("Exam sessions are not conducted on this deployment profile")
@@ -84,6 +116,26 @@ _HAND_IN = "hand_in"
 _SIGNAL = "signal"
 
 
+class _CandidateView(View):
+    """A view for a candidate's browser. While the Node itself cannot
+    verify the machines of a kiosk session it answers 503, not 403: the
+    exam page then keeps the answers it has not saved yet and tries
+    again, and goes on when the Node is put right."""
+
+    def dispatch(self, request, *args, **kwargs):
+        try:
+            return super().dispatch(request, *args, **kwargs)
+        except KioskRefused as refused:
+            response = HttpResponse(
+                "Tạm thời chưa xác minh được máy thi. Em hãy ngồi tại chỗ và báo giám thị "
+                f"(lý do: {KIOSK_REASON_LABELS[refused.reason]}).",
+                content_type="text/plain; charset=utf-8",
+                status=503,
+            )
+            response["Cache-Control"] = "no-store"
+            return response
+
+
 def _current_candidate(request, session, asked_for=_PAGE):
     """The candidate this browser is the client of, or None. Finding one
     counts as contact with their machine (ADR-020 point 2).
@@ -92,7 +144,12 @@ def _current_candidate(request, session, asked_for=_PAGE):
     refused. Each time it tries to do something to the attempt -- save,
     hand in, signal -- that is recorded; a page it asks for is recorded
     only as the first thing it does, because a page left open asks again
-    every few seconds."""
+    every few seconds.
+
+    At the kiosk level a machine without a valid credential is nobody's
+    client, and that is recorded once per reason; the sign-in is kept, so
+    the page works again when the cause is gone. When the cause is the
+    Node's own setup, KioskRefused goes on to _CandidateView."""
     sign_in = request.session.get(_SESSION_KEY)
     if not isinstance(sign_in, dict) or sign_in.get("session") != str(session.public_id):
         return None
@@ -109,10 +166,23 @@ def _current_candidate(request, session, asked_for=_PAGE):
             sign_in.get("client"),
             workstation=_workstation(request),
             asked_for=asked_for,
+            kiosk=presented_credential(request),
+            noted=sign_in.get("kiosk_refused", ""),
         )
     except ClientRevoked:
         request.session[_SESSION_KEY] = {**sign_in, "left": True}
         return None
+    except KioskRefused as refused:
+        if sign_in.get("kiosk_refused") != refused.reason:
+            request.session[_SESSION_KEY] = {**sign_in, "kiosk_refused": refused.reason}
+            # Django keeps no session change of a 5xx answer by itself.
+            request.session.save()
+        if refused.is_configuration:
+            raise
+        return None
+    if candidate is not None and "kiosk_refused" in sign_in:
+        del sign_in["kiosk_refused"]
+        request.session[_SESSION_KEY] = sign_in
     if candidate is not None:
         note_contact(candidate)
     return candidate
@@ -124,14 +194,21 @@ def _to_session_page(session):
     )
 
 
-class CheckInView(View):
+class CheckInView(_CandidateView):
     """GET/POST /exam/<session>/check-in/ -- exam number and access code.
     A browser that is a candidate's client already is sent on to the
     candidate's page: it has nothing to sign in for, and signing in again
     would be refused as a second machine. A machine that was not
-    registered for exam sessions signs nobody in (ADR-020 point 3)."""
+    registered for exam sessions signs nobody in (ADR-020 point 3), and in
+    a session at the kiosk level neither does one that does not meet the
+    level: the page says so before anyone types a code."""
 
     def _page(self, request, session, error=""):
+        workstation = _workstation(request)
+        reason = session_problem(session, workstation, presented_credential(request))
+        status = 200
+        if reason and reason != NOT_REGISTERED:
+            status = 503 if KioskRefused(reason).is_configuration else 403
         return render(
             request,
             "exam/check_in.html",
@@ -139,8 +216,13 @@ class CheckInView(View):
                 "session": session,
                 "state": session.state,
                 "error": error,
-                "workstation": _workstation(request),
+                "workstation": workstation,
+                "kiosk_level": needs_credential(session),
+                "kiosk_problem": (
+                    "" if reason == NOT_REGISTERED else KIOSK_REASON_LABELS.get(reason, "")
+                ),
             },
+            status=status,
         )
 
     def get(self, request, session_public_id):
@@ -160,13 +242,19 @@ class CheckInView(View):
         workstation = _workstation(request)
         if not workstation:
             return self._page(request, session)
+        noted_for, _, noted = request.session.get(_KIOSK_NOTED_KEY, "").partition(" ")
         try:
             candidate = sign_in_candidate(
                 session,
                 request.POST.get("candidate_number", ""),
                 request.POST.get("access_code", ""),
                 workstation=workstation,
+                kiosk=presented_credential(request),
+                noted=noted if noted_for == str(session.public_id) else "",
             )
+        except KioskRefused as refused:
+            request.session[_KIOSK_NOTED_KEY] = f"{session.public_id} {refused.reason}"
+            return self._page(request, session)
         except SignInRefused as refused:
             if refused.reason == REFUSED_NOT_OPEN:
                 session.refresh_from_db()
@@ -178,6 +266,7 @@ class CheckInView(View):
         # And a browser is never a staff member's and a candidate's at once.
         request.session.cycle_key()
         request.session.pop("linuxlab_exam_staff_sign_in", None)
+        request.session.pop(_KIOSK_NOTED_KEY, None)
         request.session[_SESSION_KEY] = {
             "session": str(session.public_id),
             "candidate": str(candidate.public_id),
@@ -208,7 +297,7 @@ def _with_answers(paper, answers):
     return paper
 
 
-class CandidateSessionView(View):
+class CandidateSessionView(_CandidateView):
     """GET /exam/<session>/ -- the signed-in candidate's page of the
     session. Anyone else is sent to check-in. The questions are on the
     page only while the candidate's attempt is in progress (R13) -- not
@@ -253,7 +342,7 @@ class CandidateSessionView(View):
         return response
 
 
-class CandidateStatusView(View):
+class CandidateStatusView(_CandidateView):
     """GET /exam/<session>/status/ -- the state of the signed-in
     candidate's attempt and the time left as the Node computes it (R21).
     The page asks for it to learn that the paper is out, to correct its
@@ -279,7 +368,7 @@ class CandidateStatusView(View):
 _NOT_NOW = {REFUSED_NOT_IN_PROGRESS, REFUSED_TIME_UP}
 
 
-class CandidateResponsesView(View):
+class CandidateResponsesView(_CandidateView):
     """POST /exam/<session>/responses/ -- save one answer of the signed-in
     candidate: {"question_public_id", "value", "save_id"} as JSON.
 
@@ -330,7 +419,7 @@ class CandidateResponsesView(View):
         return response
 
 
-class CandidateHandInView(View):
+class CandidateHandInView(_CandidateView):
     """POST /exam/<session>/hand-in/ -- the signed-in candidate hands in:
     the attempt is sealed (R40) and the browser is sent back to the
     candidate's page, which now says so. Handing in twice, or after the
@@ -355,7 +444,7 @@ class CandidateHandInView(View):
         return _to_session_page(session)
 
 
-class CandidateSignalsView(View):
+class CandidateSignalsView(_CandidateView):
     """POST /exam/<session>/signals/ -- the signed-in candidate's page
     reports something about itself: {"kind": "focus_lost"} as JSON (R32;
     ADR-020 point 2). Answers {"recorded": true} when it was written to

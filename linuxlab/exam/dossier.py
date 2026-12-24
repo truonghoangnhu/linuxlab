@@ -231,6 +231,12 @@ Máy trạm đã đăng ký trước, giám thị có mặt trong phòng, tín h
 được báo về màn hình giám thị. Không có chế độ thi ở máy trạm (kiosk): phần
 mềm không ngăn thí sinh mở ứng dụng khác, dùng thiết bị ngoài hay màn hình
 thứ hai. Phần mềm từ chối ca lấy điểm ở mức này."""
+_KIOSK_MEANS = """\
+Như mức supervised, và mỗi máy trạm phải xuất trình chứng thư riêng do Node
+này cấp thì thí sinh mới đăng nhập và làm bài được. Chứng thư cho biết hồ sơ
+chế độ thi đã được cài trên máy đó. Hồ sơ này không chứng minh máy đã thực sự
+bị khoá trong suốt ca, và không bảo vệ trước người có quyền quản trị máy trạm
+hoặc máy chủ. Kết quả là của ca thi thử, không lấy điểm."""
 # For a session whose log recorded neither value (as before migration
 # 0013): the README then says what is stored, not how the session was run.
 _CONDITIONS_UNRECORDED = """\
@@ -248,6 +254,11 @@ CẢNH BÁO: phần mềm không tổ chức ca nào với mục đích và mứ
 giá trị trên là điều Node đang lưu; lệnh kiểm tra hồ sơ sẽ báo đây là lỗi."""
 
 
+_KIOSK_UNRECORDED_MEANS = """\
+Mức kiosk theo định nghĩa: mỗi máy trạm xuất trình chứng thư riêng của hồ sơ
+chế độ thi. Hồ sơ không chứng minh ca này đã diễn ra như vậy."""
+
+
 def _conditions_text(session, events):
     purpose, level = session.purpose, session.protection_level
     if conditions_never_recorded(events):
@@ -256,17 +267,19 @@ def _conditions_text(session, events):
             f"Mục đích:      {_PURPOSE_TEXT.get(purpose, purpose)} -- giá trị Node đang lưu",
             f"Mức bảo vệ:    {level} -- giá trị Node đang lưu",
         ]
-        supervised_means = _SUPERVISED_UNRECORDED_MEANS
+        supervised_means, kiosk_means = _SUPERVISED_UNRECORDED_MEANS, _KIOSK_UNRECORDED_MEANS
     else:
         lines = [
             f"Mục đích:      {_PURPOSE_TEXT.get(purpose, purpose)}",
             f"Mức bảo vệ:    {_PROTECTION_TEXT.get(level, level)}",
         ]
-        supervised_means = _SUPERVISED_MEANS
+        supervised_means, kiosk_means = _SUPERVISED_MEANS, _KIOSK_MEANS
     if level == ProtectionLevel.SUPERVISED:
         lines.append(supervised_means)
     if conditions_problem(purpose, level) is not None:
         lines.append(_CONDITIONS_REFUSED)
+    elif level == ProtectionLevel.KIOSK:
+        lines.append(kiosk_means)
     return "\n".join(lines)
 
 

@@ -15,6 +15,12 @@
     Mục đích của ca: <strong>{{ purpose_label }}</strong>.
     Mức bảo vệ: <strong>{{ protection_label }}</strong>.
   </p>
+  {% if kiosk_level %}
+    <p>
+      Máy không xuất trình được chứng thư máy thi hợp lệ thì bị từ chối. Chứng thư cho biết hồ sơ
+      chế độ thi đã được cài trên máy, không thay cho việc coi thi tại phòng.
+    </p>
+  {% endif %}
 
   {% for message in messages %}<p role="alert">{{ message }}</p>{% endfor %}
 

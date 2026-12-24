@@ -107,11 +107,14 @@ It holds no access code, no hash of one, no password and no private key.
   or `kiosk`. They are set when the session is planned and stored with
   it. `supervised` means registered workstations, invigilators in the
   room and the signals on the invigilator screen; it does **not** mean
-  that a candidate was kept from opening another program. The software
-  runs only `mock` sessions at the `supervised` level until the
-  workstation exam-mode profile exists, so every dossier of this version
-  says `mock` and `supervised`. Verification reports any other pair as a
-  problem.
+  that a candidate was kept from opening another program. `kiosk` means
+  that every workstation also presented the credential of the exam-mode
+  profile ([exam-mode-kiosk.md](exam-mode-kiosk.md)); the event of each
+  sign-in names it. It does **not** prove that the machine was locked
+  throughout. The software runs only `mock` sessions, so verification
+  reports a `graded` dossier as a problem at either level. A LinuxLab
+  from before the `kiosk` level existed reports a `kiosk` dossier as a
+  problem too: verify with this version or a later one.
 - Events such as a lost focus are signals for the invigilator, not
   evidence of cheating.
 - The history of every single save stays in the Node's database. The

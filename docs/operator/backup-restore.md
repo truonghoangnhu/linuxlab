@@ -50,6 +50,7 @@ restrictive permissions (`0600`) they carry in production:
 - `/etc/linuxlab/keys/package-signing.key` (Central only)
 - `/etc/linuxlab/keys/exam-encryption.key` (Node only, where exam sessions are conducted)
 - `/etc/linuxlab/keys/dossier-signing.key` (Node only, where exam sessions are conducted)
+- `/etc/linuxlab/keys/kiosk-ca.key`, `kiosk-ca.crt` and `kiosk-proxy.token` (Node only, where sessions run at the `kiosk` level)
 
 Never commit any of these to Git, and never place them in the same backup
 artifact as a database dump.

@@ -1,0 +1,217 @@
+// The keys an exam needs, and no others. The browser of the kiosk has no
+// policy against its own shortcuts (new tab, new window, task manager,
+// downloads, print), so the keys that start them do not exist here: Ctrl
+// and Alt modify nothing, and there are no function, Super, Menu or media
+// keys. Typing, moving in a text, Tab, Enter and Escape are as always.
+//
+// One combination is left: Ctrl+Alt+F8 opens the exit console. Ctrl and
+// Alt select levels five and three, which only F8 has.
+//
+// US layout. A school with another one replaces "us(basic)" below.
+
+default partial alphanumeric_keys modifier_keys keypad_keys
+xkb_symbols "basic" {
+    name[Group1] = "LinuxLab exam";
+
+    include "us(basic)"
+
+    key <ESC>  { type[Group1] = "TWO_LEVEL", [ Escape, Shift_L ] };
+    key <TAB>  { [ Tab, ISO_Left_Tab ] };
+    key <RTRN> { [ Return ] };
+    key <BKSP> { [ BackSpace ] };
+    key <SPCE> { [ space ] };
+    key <CAPS> { [ Caps_Lock ] };
+    key <NMLK> { [ Num_Lock ] };
+
+    key <LFSH> { [ Shift_L ] };
+    key <RTSH> { [ Shift_R ] };
+    // Keys no keyboard has; they tie the levels to their modifiers.
+    key <LVL5> { type[Group1] = "ONE_LEVEL", [ ISO_Level5_Shift ] };
+    key <LVL3> { type[Group1] = "ONE_LEVEL", [ ISO_Level3_Shift ] };
+    modifier_map Shift { <LFSH>, <RTSH> };
+    modifier_map Lock  { <CAPS> };
+    modifier_map Mod2  { <NMLK> };
+    modifier_map Mod3  { <LCTL>, <RCTL>, <LVL5> };
+    modifier_map Mod5  { <LALT>, <RALT>, <LVL3> };
+
+    // Alt is Alt only together with Ctrl: the compositor asks for it before
+    // it changes the terminal.
+    key <LCTL> {
+        type[Group1] = "EIGHT_LEVEL",
+        symbols[Group1] = [ ISO_Level5_Shift, ISO_Level5_Shift, ISO_Level5_Shift, ISO_Level5_Shift,
+                            ISO_Level5_Shift, ISO_Level5_Shift, ISO_Level5_Shift, ISO_Level5_Shift ],
+        actions[Group1] = [ SetMods(modifiers=Mod3), SetMods(modifiers=Mod3),
+                             SetMods(modifiers=Mod3+Mod1), SetMods(modifiers=Mod3+Mod1),
+                             SetMods(modifiers=Mod3), SetMods(modifiers=Mod3),
+                             SetMods(modifiers=Mod3), SetMods(modifiers=Mod3) ]
+    };
+    key <RCTL> {
+        type[Group1] = "EIGHT_LEVEL",
+        symbols[Group1] = [ ISO_Level5_Shift, ISO_Level5_Shift, ISO_Level5_Shift, ISO_Level5_Shift,
+                            ISO_Level5_Shift, ISO_Level5_Shift, ISO_Level5_Shift, ISO_Level5_Shift ],
+        actions[Group1] = [ SetMods(modifiers=Mod3), SetMods(modifiers=Mod3),
+                             SetMods(modifiers=Mod3+Mod1), SetMods(modifiers=Mod3+Mod1),
+                             SetMods(modifiers=Mod3), SetMods(modifiers=Mod3),
+                             SetMods(modifiers=Mod3), SetMods(modifiers=Mod3) ]
+    };
+    key <LALT> {
+        type[Group1] = "EIGHT_LEVEL",
+        symbols[Group1] = [ ISO_Level3_Shift, ISO_Level3_Shift, ISO_Level3_Shift, ISO_Level3_Shift,
+                            ISO_Level3_Shift, ISO_Level3_Shift, ISO_Level3_Shift, ISO_Level3_Shift ],
+        actions[Group1] = [ SetMods(modifiers=Mod5), SetMods(modifiers=Mod5),
+                             SetMods(modifiers=Mod5), SetMods(modifiers=Mod5),
+                             SetMods(modifiers=Mod5+Mod1), SetMods(modifiers=Mod5+Mod1),
+                             SetMods(modifiers=Mod5+Mod1), SetMods(modifiers=Mod5+Mod1) ]
+    };
+    key <RALT> {
+        type[Group1] = "EIGHT_LEVEL",
+        symbols[Group1] = [ ISO_Level3_Shift, ISO_Level3_Shift, ISO_Level3_Shift, ISO_Level3_Shift,
+                            ISO_Level3_Shift, ISO_Level3_Shift, ISO_Level3_Shift, ISO_Level3_Shift ],
+        actions[Group1] = [ SetMods(modifiers=Mod5), SetMods(modifiers=Mod5),
+                             SetMods(modifiers=Mod5), SetMods(modifiers=Mod5),
+                             SetMods(modifiers=Mod5+Mod1), SetMods(modifiers=Mod5+Mod1),
+                             SetMods(modifiers=Mod5+Mod1), SetMods(modifiers=Mod5+Mod1) ]
+    };
+    key <FK08> {
+        type[Group1] = "EIGHT_LEVEL",
+        [ Shift_L, Shift_L, Shift_L, Shift_L,
+          Shift_L, Shift_L, XF86Switch_VT_8, Shift_L ]
+    };
+
+    key <INS>  { [ Insert ] };
+    key <DELE> { [ Delete ] };
+    key <HOME> { [ Home ] };
+    key <END>  { [ End ] };
+    key <PGUP> { [ Prior ] };
+    key <PGDN> { [ Next ] };
+    key <UP>   { [ Up ] };
+    key <LEFT> { [ Left ] };
+    key <DOWN> { [ Down ] };
+    key <RGHT> { [ Right ] };
+
+    key <KP7>  { [ KP_Home,   KP_7 ] };
+    key <KP8>  { [ KP_Up,     KP_8 ] };
+    key <KP9>  { [ KP_Prior,  KP_9 ] };
+    key <KP4>  { [ KP_Left,   KP_4 ] };
+    key <KP5>  { [ KP_Begin,  KP_5 ] };
+    key <KP6>  { [ KP_Right,  KP_6 ] };
+    key <KP1>  { [ KP_End,    KP_1 ] };
+    key <KP2>  { [ KP_Down,   KP_2 ] };
+    key <KP3>  { [ KP_Next,   KP_3 ] };
+    key <KP0>  { [ KP_Insert, KP_0 ] };
+    key <KPDL> { [ KP_Delete, KP_Decimal ] };
+    key <KPEN> { [ KP_Enter ] };
+    key <KPDV> { [ KP_Divide ] };
+    key <KPMU> { [ KP_Multiply ] };
+    key <KPSU> { [ KP_Subtract ] };
+    key <KPAD> { [ KP_Add ] };
+
+    // Every other key a keyboard can have. Left without a symbol, a key
+    // would still act: the browser then goes by its place on a US
+    // keyboard. As a Shift that shifts nothing it does not.
+    key <LSGT> { [ Shift_L ] }; key <LWIN> { [ Shift_L ] }; key <RWIN> { [ Shift_L ] }; key <COMP> { [ Shift_L ] };
+    key <FK01> { [ Shift_L ] }; key <FK02> { [ Shift_L ] }; key <FK03> { [ Shift_L ] }; key <FK04> { [ Shift_L ] };
+    key <FK05> { [ Shift_L ] }; key <FK06> { [ Shift_L ] }; key <FK07> { [ Shift_L ] }; key <FK09> { [ Shift_L ] };
+    key <FK10> { [ Shift_L ] }; key <FK11> { [ Shift_L ] }; key <FK12> { [ Shift_L ] }; key <PRSC> { [ Shift_L ] };
+    key <SCLK> { [ Shift_L ] }; key <PAUS> { [ Shift_L ] }; key <KPEQ> { [ Shift_L ] }; key <FK13> { [ Shift_L ] };
+    key <FK14> { [ Shift_L ] }; key <FK15> { [ Shift_L ] }; key <FK16> { [ Shift_L ] }; key <FK17> { [ Shift_L ] };
+    key <FK18> { [ Shift_L ] }; key <FK19> { [ Shift_L ] }; key <FK20> { [ Shift_L ] }; key <FK21> { [ Shift_L ] };
+    key <FK22> { [ Shift_L ] }; key <FK23> { [ Shift_L ] }; key <FK24> { [ Shift_L ] }; key <HKTG> { [ Shift_L ] };
+    key <AB11> { [ Shift_L ] }; key <HENK> { [ Shift_L ] }; key <MUHE> { [ Shift_L ] }; key <AE13> { [ Shift_L ] };
+    key <KATA> { [ Shift_L ] }; key <HIRA> { [ Shift_L ] }; key <JPCM> { [ Shift_L ] }; key <HNGL> { [ Shift_L ] };
+    key <HJCV> { [ Shift_L ] }; key <MUTE> { [ Shift_L ] }; key <POWR> { [ Shift_L ] }; key <STOP> { [ Shift_L ] };
+    key <AGAI> { [ Shift_L ] }; key <PROP> { [ Shift_L ] }; key <UNDO> { [ Shift_L ] }; key <FRNT> { [ Shift_L ] };
+    key <COPY> { [ Shift_L ] }; key <OPEN> { [ Shift_L ] }; key <PAST> { [ Shift_L ] }; key <FIND> { [ Shift_L ] };
+    key <CUT> { [ Shift_L ] }; key <HELP> { [ Shift_L ] }; key <LNFD> { [ Shift_L ] }; key <I120> { [ Shift_L ] };
+    key <I126> { [ Shift_L ] }; key <I128> { [ Shift_L ] }; key <I129> { [ Shift_L ] }; key <I147> { [ Shift_L ] };
+    key <I148> { [ Shift_L ] }; key <I149> { [ Shift_L ] }; key <I150> { [ Shift_L ] }; key <I151> { [ Shift_L ] };
+    key <I152> { [ Shift_L ] }; key <I153> { [ Shift_L ] }; key <I154> { [ Shift_L ] }; key <I155> { [ Shift_L ] };
+    key <I156> { [ Shift_L ] }; key <I157> { [ Shift_L ] }; key <I158> { [ Shift_L ] }; key <I159> { [ Shift_L ] };
+    key <I160> { [ Shift_L ] }; key <I161> { [ Shift_L ] }; key <I162> { [ Shift_L ] }; key <I163> { [ Shift_L ] };
+    key <I164> { [ Shift_L ] }; key <I165> { [ Shift_L ] }; key <I166> { [ Shift_L ] }; key <I167> { [ Shift_L ] };
+    key <I168> { [ Shift_L ] }; key <I169> { [ Shift_L ] }; key <I170> { [ Shift_L ] }; key <I171> { [ Shift_L ] };
+    key <I172> { [ Shift_L ] }; key <I173> { [ Shift_L ] }; key <I174> { [ Shift_L ] }; key <I175> { [ Shift_L ] };
+    key <I176> { [ Shift_L ] }; key <I177> { [ Shift_L ] }; key <I178> { [ Shift_L ] }; key <I179> { [ Shift_L ] };
+    key <I180> { [ Shift_L ] }; key <I181> { [ Shift_L ] }; key <I182> { [ Shift_L ] }; key <I183> { [ Shift_L ] };
+    key <I184> { [ Shift_L ] }; key <I185> { [ Shift_L ] }; key <I186> { [ Shift_L ] }; key <I187> { [ Shift_L ] };
+    key <I188> { [ Shift_L ] }; key <I189> { [ Shift_L ] }; key <I190> { [ Shift_L ] }; key <I208> { [ Shift_L ] };
+    key <I209> { [ Shift_L ] }; key <I210> { [ Shift_L ] }; key <I211> { [ Shift_L ] }; key <I212> { [ Shift_L ] };
+    key <I213> { [ Shift_L ] }; key <I214> { [ Shift_L ] }; key <I215> { [ Shift_L ] }; key <I216> { [ Shift_L ] };
+    key <I217> { [ Shift_L ] }; key <I218> { [ Shift_L ] }; key <I219> { [ Shift_L ] }; key <I220> { [ Shift_L ] };
+    key <I221> { [ Shift_L ] }; key <I222> { [ Shift_L ] }; key <I223> { [ Shift_L ] }; key <I224> { [ Shift_L ] };
+    key <I225> { [ Shift_L ] }; key <I226> { [ Shift_L ] }; key <I227> { [ Shift_L ] }; key <I228> { [ Shift_L ] };
+    key <I229> { [ Shift_L ] }; key <I230> { [ Shift_L ] }; key <I231> { [ Shift_L ] }; key <I232> { [ Shift_L ] };
+    key <I233> { [ Shift_L ] }; key <I234> { [ Shift_L ] }; key <I235> { [ Shift_L ] }; key <I236> { [ Shift_L ] };
+    key <I237> { [ Shift_L ] }; key <I238> { [ Shift_L ] }; key <I239> { [ Shift_L ] }; key <I240> { [ Shift_L ] };
+    key <I241> { [ Shift_L ] }; key <I242> { [ Shift_L ] }; key <I243> { [ Shift_L ] }; key <I244> { [ Shift_L ] };
+    key <I245> { [ Shift_L ] }; key <I246> { [ Shift_L ] }; key <I247> { [ Shift_L ] }; key <I248> { [ Shift_L ] };
+    key <I249> { [ Shift_L ] }; key <I250> { [ Shift_L ] }; key <I251> { [ Shift_L ] }; key <I252> { [ Shift_L ] };
+    key <I253> { [ Shift_L ] }; key <I254> { [ Shift_L ] }; key <I255> { [ Shift_L ] }; key <I256> { [ Shift_L ] };
+    key <I360> { [ Shift_L ] }; key <I361> { [ Shift_L ] }; key <I362> { [ Shift_L ] }; key <I363> { [ Shift_L ] };
+    key <I364> { [ Shift_L ] }; key <I365> { [ Shift_L ] }; key <I366> { [ Shift_L ] }; key <I367> { [ Shift_L ] };
+    key <I368> { [ Shift_L ] }; key <I369> { [ Shift_L ] }; key <I370> { [ Shift_L ] }; key <I371> { [ Shift_L ] };
+    key <I372> { [ Shift_L ] }; key <I373> { [ Shift_L ] }; key <I374> { [ Shift_L ] }; key <I375> { [ Shift_L ] };
+    key <I376> { [ Shift_L ] }; key <I377> { [ Shift_L ] }; key <I378> { [ Shift_L ] }; key <I379> { [ Shift_L ] };
+    key <I380> { [ Shift_L ] }; key <I381> { [ Shift_L ] }; key <I382> { [ Shift_L ] }; key <I383> { [ Shift_L ] };
+    key <I384> { [ Shift_L ] }; key <I385> { [ Shift_L ] }; key <I386> { [ Shift_L ] }; key <I387> { [ Shift_L ] };
+    key <I388> { [ Shift_L ] }; key <I389> { [ Shift_L ] }; key <I390> { [ Shift_L ] }; key <I391> { [ Shift_L ] };
+    key <I392> { [ Shift_L ] }; key <I393> { [ Shift_L ] }; key <I394> { [ Shift_L ] }; key <I395> { [ Shift_L ] };
+    key <I396> { [ Shift_L ] }; key <I397> { [ Shift_L ] }; key <I398> { [ Shift_L ] }; key <I399> { [ Shift_L ] };
+    key <I400> { [ Shift_L ] }; key <I401> { [ Shift_L ] }; key <I402> { [ Shift_L ] }; key <I403> { [ Shift_L ] };
+    key <I404> { [ Shift_L ] }; key <I405> { [ Shift_L ] }; key <I406> { [ Shift_L ] }; key <I407> { [ Shift_L ] };
+    key <I408> { [ Shift_L ] }; key <I409> { [ Shift_L ] }; key <I410> { [ Shift_L ] }; key <I411> { [ Shift_L ] };
+    key <I412> { [ Shift_L ] }; key <I413> { [ Shift_L ] }; key <I414> { [ Shift_L ] }; key <I415> { [ Shift_L ] };
+    key <I416> { [ Shift_L ] }; key <I417> { [ Shift_L ] }; key <I418> { [ Shift_L ] }; key <I419> { [ Shift_L ] };
+    key <I420> { [ Shift_L ] }; key <I421> { [ Shift_L ] }; key <I422> { [ Shift_L ] }; key <I423> { [ Shift_L ] };
+    key <I424> { [ Shift_L ] }; key <I425> { [ Shift_L ] }; key <I426> { [ Shift_L ] }; key <I427> { [ Shift_L ] };
+    key <I428> { [ Shift_L ] }; key <I429> { [ Shift_L ] }; key <I430> { [ Shift_L ] }; key <I431> { [ Shift_L ] };
+    key <I432> { [ Shift_L ] }; key <I433> { [ Shift_L ] }; key <I434> { [ Shift_L ] }; key <I435> { [ Shift_L ] };
+    key <I436> { [ Shift_L ] }; key <I437> { [ Shift_L ] }; key <I438> { [ Shift_L ] }; key <I439> { [ Shift_L ] };
+    key <I440> { [ Shift_L ] }; key <I441> { [ Shift_L ] }; key <I442> { [ Shift_L ] }; key <I443> { [ Shift_L ] };
+    key <I444> { [ Shift_L ] }; key <I445> { [ Shift_L ] }; key <I446> { [ Shift_L ] }; key <I447> { [ Shift_L ] };
+    key <I448> { [ Shift_L ] }; key <I449> { [ Shift_L ] }; key <I450> { [ Shift_L ] }; key <I452> { [ Shift_L ] };
+    key <I453> { [ Shift_L ] }; key <I454> { [ Shift_L ] }; key <I456> { [ Shift_L ] }; key <I457> { [ Shift_L ] };
+    key <I458> { [ Shift_L ] }; key <I459> { [ Shift_L ] }; key <I472> { [ Shift_L ] }; key <I473> { [ Shift_L ] };
+    key <I474> { [ Shift_L ] }; key <I475> { [ Shift_L ] }; key <I476> { [ Shift_L ] }; key <I477> { [ Shift_L ] };
+    key <I478> { [ Shift_L ] }; key <I479> { [ Shift_L ] }; key <I480> { [ Shift_L ] }; key <I481> { [ Shift_L ] };
+    key <I482> { [ Shift_L ] }; key <I483> { [ Shift_L ] }; key <I484> { [ Shift_L ] }; key <I485> { [ Shift_L ] };
+    key <I486> { [ Shift_L ] }; key <I487> { [ Shift_L ] }; key <I488> { [ Shift_L ] }; key <I489> { [ Shift_L ] };
+    key <I490> { [ Shift_L ] }; key <I491> { [ Shift_L ] }; key <I492> { [ Shift_L ] }; key <I493> { [ Shift_L ] };
+    key <I505> { [ Shift_L ] }; key <I506> { [ Shift_L ] }; key <I507> { [ Shift_L ] }; key <I508> { [ Shift_L ] };
+    key <I509> { [ Shift_L ] }; key <I510> { [ Shift_L ] }; key <I511> { [ Shift_L ] }; key <I512> { [ Shift_L ] };
+    key <I513> { [ Shift_L ] }; key <I514> { [ Shift_L ] }; key <I520> { [ Shift_L ] }; key <I521> { [ Shift_L ] };
+    key <I522> { [ Shift_L ] }; key <I523> { [ Shift_L ] }; key <I524> { [ Shift_L ] }; key <I525> { [ Shift_L ] };
+    key <I526> { [ Shift_L ] }; key <I527> { [ Shift_L ] }; key <I528> { [ Shift_L ] }; key <I529> { [ Shift_L ] };
+    key <I530> { [ Shift_L ] }; key <I531> { [ Shift_L ] }; key <I532> { [ Shift_L ] }; key <I533> { [ Shift_L ] };
+    key <I534> { [ Shift_L ] }; key <I535> { [ Shift_L ] }; key <I536> { [ Shift_L ] }; key <I537> { [ Shift_L ] };
+    key <I538> { [ Shift_L ] }; key <I539> { [ Shift_L ] }; key <I540> { [ Shift_L ] }; key <I541> { [ Shift_L ] };
+    key <I542> { [ Shift_L ] }; key <I543> { [ Shift_L ] }; key <I544> { [ Shift_L ] }; key <I545> { [ Shift_L ] };
+    key <I546> { [ Shift_L ] }; key <I547> { [ Shift_L ] }; key <I548> { [ Shift_L ] }; key <I549> { [ Shift_L ] };
+    key <I550> { [ Shift_L ] }; key <I568> { [ Shift_L ] }; key <I569> { [ Shift_L ] }; key <I584> { [ Shift_L ] };
+    key <I585> { [ Shift_L ] }; key <I586> { [ Shift_L ] }; key <I587> { [ Shift_L ] }; key <I588> { [ Shift_L ] };
+    key <I589> { [ Shift_L ] }; key <I590> { [ Shift_L ] }; key <I591> { [ Shift_L ] }; key <I592> { [ Shift_L ] };
+    key <I593> { [ Shift_L ] }; key <I594> { [ Shift_L ] }; key <I595> { [ Shift_L ] }; key <I596> { [ Shift_L ] };
+    key <I597> { [ Shift_L ] }; key <I600> { [ Shift_L ] }; key <I601> { [ Shift_L ] }; key <I616> { [ Shift_L ] };
+    key <I617> { [ Shift_L ] }; key <I618> { [ Shift_L ] }; key <I619> { [ Shift_L ] }; key <I620> { [ Shift_L ] };
+    key <I621> { [ Shift_L ] }; key <I622> { [ Shift_L ] }; key <I623> { [ Shift_L ] }; key <I624> { [ Shift_L ] };
+    key <I625> { [ Shift_L ] }; key <I626> { [ Shift_L ] }; key <I627> { [ Shift_L ] }; key <I628> { [ Shift_L ] };
+    key <I629> { [ Shift_L ] }; key <I630> { [ Shift_L ] }; key <I631> { [ Shift_L ] }; key <I632> { [ Shift_L ] };
+    key <I633> { [ Shift_L ] }; key <I634> { [ Shift_L ] }; key <I635> { [ Shift_L ] }; key <I636> { [ Shift_L ] };
+    key <I637> { [ Shift_L ] }; key <I638> { [ Shift_L ] }; key <I639> { [ Shift_L ] }; key <I640> { [ Shift_L ] };
+    key <I641> { [ Shift_L ] }; key <I642> { [ Shift_L ] }; key <I643> { [ Shift_L ] }; key <I644> { [ Shift_L ] };
+    key <I645> { [ Shift_L ] }; key <I646> { [ Shift_L ] }; key <I647> { [ Shift_L ] }; key <I648> { [ Shift_L ] };
+    key <I649> { [ Shift_L ] }; key <I650> { [ Shift_L ] }; key <I651> { [ Shift_L ] }; key <I652> { [ Shift_L ] };
+    key <I653> { [ Shift_L ] }; key <I654> { [ Shift_L ] }; key <I655> { [ Shift_L ] }; key <I656> { [ Shift_L ] };
+    key <I657> { [ Shift_L ] }; key <I664> { [ Shift_L ] }; key <I665> { [ Shift_L ] }; key <I666> { [ Shift_L ] };
+    key <I667> { [ Shift_L ] }; key <I668> { [ Shift_L ] }; key <I669> { [ Shift_L ] }; key <I670> { [ Shift_L ] };
+    key <I671> { [ Shift_L ] }; key <I672> { [ Shift_L ] }; key <I673> { [ Shift_L ] }; key <I674> { [ Shift_L ] };
+    key <I675> { [ Shift_L ] }; key <I676> { [ Shift_L ] }; key <I677> { [ Shift_L ] }; key <I678> { [ Shift_L ] };
+    key <I679> { [ Shift_L ] }; key <I680> { [ Shift_L ] }; key <I681> { [ Shift_L ] }; key <I682> { [ Shift_L ] };
+    key <I683> { [ Shift_L ] }; key <I684> { [ Shift_L ] }; key <I685> { [ Shift_L ] }; key <I686> { [ Shift_L ] };
+    key <I687> { [ Shift_L ] }; key <I688> { [ Shift_L ] }; key <I689> { [ Shift_L ] }; key <I690> { [ Shift_L ] };
+    key <I691> { [ Shift_L ] }; key <I692> { [ Shift_L ] }; key <I693> { [ Shift_L ] }; key <I696> { [ Shift_L ] };
+    key <I697> { [ Shift_L ] }; key <I698> { [ Shift_L ] }; key <I699> { [ Shift_L ] }; key <I700> { [ Shift_L ] };
+    key <I701> { [ Shift_L ] }; key <I704> { [ Shift_L ] }; key <I705> { [ Shift_L ] }; key <I706> { [ Shift_L ] };
+    key <I707> { [ Shift_L ] }; key <I708> { [ Shift_L ] };
+    key <ALT> { [ Shift_L ] }; key <META> { [ Shift_L ] }; key <SUPR> { [ Shift_L ] }; key <HYPR> { [ Shift_L ] };
+};

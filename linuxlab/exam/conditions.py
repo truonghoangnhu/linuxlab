@@ -9,6 +9,7 @@ level (ADR-020 points 4 and 5).
                        kiosk       as above, and every workstation
                                    presents the credential that the
                                    exam-mode profile installs
+                                   (linuxlab.exam.kiosk)
 
 Both are set when the session is planned, stored with it, carried to the
 Node in its package and stated in its dossier, so that anyone reading a
@@ -26,13 +27,17 @@ from linuxlab.exam.models import ExamSession
 Purpose = ExamSession.Purpose
 ProtectionLevel = ExamSession.ProtectionLevel
 
-# The levels a session can be run at today. Nothing presents or checks
-# the credential of the kiosk level yet (ADR-020 point 6, backlog E19),
-# and LinuxLab never claims more than the layer that was actually
-# present: until then a session cannot be planned at that level, and so
-# no graded session can be planned at all (ADR-020, Owner decision 1).
-# Adding a level here is what a later ADR has to approve (point 5).
-AVAILABLE_PROTECTION_LEVELS = frozenset({ProtectionLevel.SUPERVISED.value})
+# The pairs a session is run under today: a mock, at either level. They
+# are written out as pairs so that a level becoming available never opens
+# graded sessions by the way. A graded session is refused at every level:
+# lifting that takes a later ADR, once the exam-mode profile has been
+# tried in a real lab (ADR-020 point 5 and Owner decision 1).
+AVAILABLE_CONDITIONS = frozenset(
+    {
+        (Purpose.MOCK.value, ProtectionLevel.SUPERVISED.value),
+        (Purpose.MOCK.value, ProtectionLevel.KIOSK.value),
+    }
+)
 
 # Plain words for the invigilator screen.
 PURPOSE_LABELS = {
@@ -62,10 +67,11 @@ def conditions_problem(purpose, protection_level):
             "a graded session is refused at the supervised protection level: "
             "it waits for the kiosk level (ADR-020 point 5)"
         )
-    if protection_level not in AVAILABLE_PROTECTION_LEVELS:
+    if (purpose, protection_level) not in AVAILABLE_CONDITIONS:
         return (
-            f"the {protection_level} protection level does not exist yet: it needs the "
-            "workstation exam-mode profile (ADR-020 point 6, backlog E19)"
+            f"a {purpose} session is refused at the {protection_level} protection level: "
+            "it waits for a later ADR, after the workstation exam-mode profile has been "
+            "tried (ADR-020 point 5)"
         )
     return None
 

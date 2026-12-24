@@ -1,0 +1,4 @@
+# In /run/udev/rules.d only while exam mode is active. A new USB device is
+# not authorized by the kernel then; this decides whether it is let in.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", RUN+="/usr/local/sbin/linuxlab-exam-mode usb-event %k"
+ACTION=="change", SUBSYSTEM=="drm", RUN+="/usr/bin/systemctl start --no-block linuxlab-exam-verify.service"
