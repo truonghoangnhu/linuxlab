@@ -341,3 +341,33 @@ def test_readme_links_every_other_operator_doc():
         if name == "README.md":
             continue
         assert name in text, f"README.md must route operators to {name}"
+
+
+def test_the_exam_room_doc_covers_the_check_the_trial_and_help():
+    """Phase 2 backlog E17: an invigilator learns from one page what a
+    machine is checked for, with the limits in force, and what each
+    column of the screen means."""
+    settings = (REPO_ROOT / "linuxlab" / "settings" / "base.py").read_text()
+    text = _read("exam-room-readiness.md")
+    assert "exam-room-readiness.md" in _read("README.md")
+    limits = {
+        "LINUXLAB_EXAM_DEVICE_MIN_SCREEN_WIDTH": "1024×720",
+        "LINUXLAB_EXAM_DEVICE_MIN_SCREEN_HEIGHT": "1024×720",
+        "LINUXLAB_EXAM_DEVICE_MAX_ROUND_TRIP_MS": "1000 ms",
+        "LINUXLAB_EXAM_DEVICE_MAX_CLOCK_SKEW_SECONDS": "300 seconds",
+    }
+    for setting, words in limits.items():
+        assert setting in text
+        value = re.search(rf"^{setting} = (\d+)$", settings, re.MULTILINE).group(1)
+        assert value in words
+        assert words in text
+    for action in (
+        "client.device_checked",
+        "client.device_trial_completed",
+        "candidate.help_requested",
+        "candidate.help_resolved",
+    ):
+        assert f"`{action}`" in text
+    for words in ("Kiểm tra máy", "Bài thử thiết bị", "Cần trợ giúp", "Đã trợ giúp xong"):
+        assert words in text
+    assert "not a protection" in text

@@ -32,6 +32,7 @@ from linuxlab.exam.conditions import (
     PURPOSE_LABELS,
     SessionConditionsError,
 )
+from linuxlab.exam.help_requests import resolve_help
 from linuxlab.exam.invigilation import (
     MAX_EXTRA_MINUTES,
     allow_move,
@@ -81,6 +82,10 @@ _ACTION_LABELS = {
     "attempt.ended": "Kết thúc bài làm",
     "submission.sealed": "Niêm phong bài nộp",
     "submission.graded": "Chấm bài",
+    "client.device_checked": "Kiểm tra máy",
+    "client.device_trial_completed": "Hoàn thành bài thử thiết bị",
+    "candidate.help_requested": "Yêu cầu trợ giúp",
+    "candidate.help_resolved": "Đã trợ giúp",
     "client.signal": "Tín hiệu từ trang làm bài",
     "client.revoked_request_refused": "Từ chối yêu cầu từ máy đã rời",
 }
@@ -96,12 +101,24 @@ _REFUSED_REQUEST_LABELS = {
     "save": "lưu câu trả lời",
     "hand_in": "nộp bài",
     "signal": "báo tín hiệu",
+    "device_check": "kiểm tra máy",
+    "device_trial": "báo đã thử thiết bị",
+    "help": "yêu cầu trợ giúp",
+}
+
+# The conditions of the check of a machine (linuxlab.exam.device_checks).
+_DEVICE_PROBLEM_LABELS = {
+    "browser": "trình duyệt",
+    "screen": "màn hình",
+    "connection": "kết nối",
+    "clock": "đồng hồ",
 }
 
 _ACTOR_LABELS = {"candidate": "Thí sinh", "system": "Hệ thống"}
 
 _NEEDS_REASON = "Lệnh này cần có lý do."
 _BAD_MINUTES = f"Bù giờ cần số phút là số nguyên từ 1 đến {MAX_EXTRA_MINUTES}."
+_NO_OPEN_REQUEST = "Thí sinh này không có yêu cầu trợ giúp nào đang chờ."
 _NOT_NOW = "Không thực hiện được lệnh này với trạng thái hiện tại của ca hoặc của thí sinh."
 _CANNOT_CLOSE = "Chưa đóng được ca: còn thí sinh đang làm bài hoặc đang tạm dừng."
 # ADR-020 point 5.
@@ -253,11 +270,16 @@ def _clock(seconds):
     return f"{seconds // 60}:{seconds % 60:02d}"
 
 
+def _device_problems(problems):
+    return ", ".join(_DEVICE_PROBLEM_LABELS.get(problem, problem) for problem in problems)
+
+
 def _board_context(session, staff):
     board = session_board(session, actor=staff)
     for row in board["rows"]:
         row["status_label"] = _STATUS_LABELS.get(row["status"], row["status"])
         row["clock"] = _clock(row["remaining_seconds"])
+        row["device_problems_label"] = _device_problems(row["device_problems"])
         row["history_url"] = _url(
             "exam-invigilate-history", session, candidate_public_id=row["candidate_public_id"]
         )
@@ -322,7 +344,7 @@ class InvigilatorBoardView(View):
 
 
 _SESSION_COMMANDS = {"open", "release", "close"}
-_CANDIDATE_COMMANDS = {"extend_time", "pause", "resume", "allow_move"}
+_CANDIDATE_COMMANDS = {"extend_time", "pause", "resume", "allow_move", "resolve_help"}
 
 
 class InvigilatorCommandView(View):
@@ -382,6 +404,11 @@ class InvigilatorCommandView(View):
                     raise
             elif command == "allow_move":
                 allow_move(candidate, actor=staff, reason=reason)
+            elif command == "resolve_help":
+                try:
+                    resolve_help(candidate, actor=staff)
+                except SessionStateError:
+                    return _NO_OPEN_REQUEST
             else:
                 try:
                     attempt = get_attempt(candidate)
@@ -447,6 +474,10 @@ def _note(entry):
     details = entry["details"]
     if entry["action"] == "attempt.time_extended":
         return f"{details.get('minutes')} phút"
+    if entry["action"] == "client.device_checked":
+        if details.get("passed"):
+            return "đạt"
+        return f"không đạt: {_device_problems(details.get('problems', []))}"
     if entry["action"] == "client.signal":
         return _SIGNAL_LABELS.get(details.get("kind"), "")
     if entry["action"] == "client.revoked_request_refused":
