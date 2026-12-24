@@ -58,7 +58,7 @@ Milestones for the first mock exam session (backlog E0–E14):
 | M1 — Architecture | E0: ADR-017 to ADR-020 | The Owner accepts the four ADRs |
 | M2 — Exam definition and session | E1–E4 | One immutable `ExamVersion` drawn from a blueprint; same seed, same exam |
 | M3 — Taking an exam on a Node | E5–E9 | One candidate completes an exam on a Node with no Internet; the submission is sealed |
-| M4 — Incidents and records | E10–E14 | The acceptance case "power loss mid-exam, move to a spare machine" passes in the release gate on Linux |
+| M4 — Incidents and records | E10–E14 | The acceptance case "power loss mid-exam, move to a spare machine" passes in the release gate on Linux. **Met 2026-12-23** at `823a8a8` (`docs/devlog/2026-12-23-phase2-m4-baseline.md`) |
 | M5 — Mock exam session at one school | — | Session record and Node ↔ Central reconciliation |
 
 Not in the first mock exam session: question types other than single choice,
