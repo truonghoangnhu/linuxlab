@@ -226,6 +226,7 @@ is not opened, and nobody can turn it into a `supervised` one.
 | The browser crashed | It comes back by itself in a few seconds, with the test as it was |
 | Power cut or restart | Switch on again. The machine returns to the test by itself |
 | The Node is unreachable | The page keeps trying to save. Bring the Node back; the deadline runs by the Node's clock, and an invigilator can grant time |
+| The browser does not come back, a keyboard plugged in now does nothing, or the test is still there after the time that was set | The machine may have lost its record of the exam. Then nothing checks it any more and **exam mode does not end by itself**. Move the candidate to a spare machine if the test is not over, and type the exit code at Ctrl+Alt+F8. See "After a session, and recovery" |
 | The candidate is asked to sign in again and refused | "Cho đổi máy" on the invigilator screen, then sign in again |
 
 Every refusal is in the event log of the session with its reason, and
@@ -244,13 +245,25 @@ lower level.
 - Press **Ctrl+Alt+F8**, type the exit code. The machine is restored and
   returns to its login screen. Ctrl+Alt+F7 goes back to the test. After a
   wrong code the next try takes longer each time.
-- Or do nothing: exam mode ends by itself at the time that was set.
+- Or do nothing: exam mode ends by itself at the time that was set, as
+  long as the machine has its record of the exam,
+  `/var/lib/linuxlab-exam/state.json`.
+- **If that file is lost or damaged during an exam** (a failing disk,
+  somebody deleting it), the check every 15 seconds stops working. The
+  rules that are in force stay, but none that is changed is put right, a
+  browser that crashes does not come back, and exam mode does not end by
+  itself. The screen does not say so. A machine that is still in the test
+  after the time that was set is a sign of it. Type the exit code at
+  Ctrl+Alt+F8, or run `sudo linuxlab-exam-mode deactivate`: both work
+  without the file. So walk past the machines after every session, and do
+  not count on the clock.
 - If something cannot be restored, `deactivate` names it and keeps the
   record of how the machine was; nothing is forgotten before the machine
   is seen to be back to normal. As long as the exam screen is there, it is
   tried again every 15 seconds. Otherwise put right what is named and run
   `sudo linuxlab-exam-mode deactivate` again, as often as you like: what
-  is done already is not done twice. `status` tells whether it is
+  is done already is not done twice, also when a full disk kept one of
+  the two records from being written. `status` tells whether it is
   finished; until then neither `activate` nor `uninstall` starts.
 - On a machine where exam mode is not on, `deactivate` changes nothing and
   says so. A mask, a udev rule or a firewall table of your own stays, also

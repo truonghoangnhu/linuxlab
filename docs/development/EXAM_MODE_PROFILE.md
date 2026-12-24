@@ -108,7 +108,7 @@ nothing that matters (`reset-failed`).
 | --- | --- | --- |
 | Never on | No state file and no trace; no policy file either, which every activation writes and only `uninstall` takes away | Changes nothing, and says so |
 | Ended | No state file and no trace, but the policy file | Changes nothing, and says so |
-| On, ending | The state file | All stages; one that began to end goes on where it stopped |
+| On, ending | The state file; ending also as "Whose it is" says | All stages; one that began to end goes on where it stopped |
 | Damaged | A state file that cannot be read as one | All stages, by `saved.json` if that is there, else by what tells by itself whose it is |
 | Lost | No state file, and a trace of exam mode | The same |
 
@@ -126,13 +126,35 @@ to change, and is written before the first of it but for the firewall,
 which comes first and is marked. `state.json` has a copy with the boot id,
 so that either is enough, and a copy of an earlier start is not used.
 
+The two differ after one of them could not be written, `/run` or the disk
+being full. Neither is preferred. On the way back entries are only taken
+out, so what one of them lacks is undone and is not touched again
+(`held_now`). No entry comes in again after that: an exam that is ending is
+not applied once more, neither by the timer nor by a check that was waiting
+while `deactivate` ran. That it is ending is known (`is_ending`) from
+`state.json`, which says so before the first entry is taken out; from
+`saved.json`, when it lacks an entry; and, when neither could be written,
+from a machine that has left the exam target and would not start in it.
+
+| `saved.json` | Copy in `state.json` | Held |
+| --- | --- | --- |
+| There | There, of this start | What is in both, with the values of `saved.json`, which is written first |
+| There | Missing, damaged or of an earlier start | What `saved.json` says |
+| Missing or damaged | There, of this start | What the copy says |
+| There, but cannot be read | There, of this start | What the copy says; the failure is reported and the way back goes on at the next run |
+| Neither | Neither | Not known: only what tells by itself |
+
+Something can also be undone with neither record saying so: both could not
+be written, or the program was killed between the two steps. Then the thing
+itself is looked at, as the table below says.
+
 | Artifact | Undone when | Otherwise |
 | --- | --- | --- |
-| Runtime masks | The record says exam mode made them: those that were there before are not in it | Left. A mask looks like any other, so without any record both stay and `deactivate` names them |
+| Runtime masks | The record says exam mode made them: those that were there before are not in it. It has the time at which each link was made, and one made later in its place is another | Left. A mask looks like any other, so without any record both stay and `deactivate` names them |
 | `/run/udev/rules.d/70-linuxlab-exam.rules` | Its content is what exam mode wrote | Left and named, also when it was changed during the exam |
-| `table inet linuxlab_exam` | It has the comment `LinuxLab exam mode`, or is what was seen right after loading | Left and named |
+| `table inet linuxlab_exam` | It has the comment `LinuxLab exam mode`, or is what was seen right after loading. Looked at on every run, whatever the record says | Left and named |
 | Default target | It still is `linuxlab-exam.target` | Left |
-| SysRq, USB | The record has the values from before. A USB device the administrator had kept out stays out, during the exam and after; one that came during the exam is let in only where new ones were let in before | Left |
+| SysRq, USB | The record has the values from before, and the switch still is at `0`, where exam mode put it. A USB device the administrator had kept out stays out, during the exam and after; one that came during the exam is let in only where new ones were let in before | Left |
 | Displays | The record says the connectors were forced. The kernel does not tell whether one was forced before: all go back to `detect` | Left |
 | Kiosk unit and processes, `/run/linuxlab-exam*` | Exam mode is on or did not end: the account and the directories are the profile's alone | Left |
 
@@ -167,7 +189,7 @@ machine, **P** on a physical workstation. No line has **P** yet.
 | Only the Node's network | `firewall_rules` | `…lets_out_only…`, `…gone_or_changed…` | U, V |
 | Node refuses other machines | `kiosk.py`, `access.py`, `views.py` | `test_kiosk_admission.py`, `test_kiosk_credentials.py` | I, V |
 | Works without Internet | no outside dependency | | V: no route but the Node |
-| Recovery | `deactivate`, `is_expired`, exit console | `…restores…`, `…fails_at_any_stage…`, `…interrupted_at_any_command…`, `…cannot_be_stopped…`, `…ends_by_itself` | U, V |
+| Recovery | `deactivate`, `is_expired`, exit console | `…restores…`, `…fails_at_any_stage…`, `…makes_nothing_undone_twice`, `…locks_a_machine_again…`, `…interrupted_at_any_command…`, `…cannot_be_stopped…`, `…ends_by_itself` | U, V |
 | Leaves the machine as it was | `install`, `uninstall`, `installed.json` | `…administrator…`, `…changes_nothing`, `…again_and_again…` | U, V |
 
 ## The run in a virtual machine, 2026-12-23
@@ -243,6 +265,27 @@ exam mode, made by the administrator.
 | `state.json` damaged, then a power cut | Starts to the exam target without a kiosk; exit code typed at Ctrl+Alt+F8; everyday desktop |
 | `uninstall`, twice | Removed; "not installed" |
 
+### Third corrective run, 2026-12-24, after the third review
+
+The same machine. In each row exam mode is on, `deactivate` runs and fails
+for the reason given, the administrator then makes masks, a rule and a
+table of their own and sets SysRq to `1`, the reason is put right, and
+`deactivate` runs twice more. A record that cannot be written is one made
+immutable (`chattr +i`); a full `/run` is a file that takes all of it.
+
+| Tried | Reviewed version `b12d59b` | Corrected version |
+| --- | --- | --- |
+| `saved.json` cannot be written; a service does not start | **Their masks gone, SysRq back to `176`**: the finding, on a real system | Theirs all still there, SysRq `1` |
+| `state.json` cannot be written; a service does not start | **The check that had waited locks the machine again** | It goes on with the way back; theirs all still there |
+| Neither can be written; a service does not start | The same, and their masks gone, SysRq `176` | Theirs all still there |
+| `/run` full: `systemctl` removes the masks and then fails, because systemd refuses to reload | **Their masks gone** | Theirs all still there |
+| Killed right after the masks were removed (SysRq left alone) | The exam's record still names them; their masks gone | The check that had waited finishes the way back; theirs all still there |
+| `state.json` deleted during the exam | | The timer runs and checks nothing: SysRq set by hand stays, a browser that ends does not come back. `deactivate` gets the machine out |
+
+With the corrected version every row ends at the everyday desktop, with the
+units that ran before; only without `state.json` are these not known, and a
+restart starts the enabled ones.
+
 ## Not verified
 
 - Any physical workstation: real graphics drivers, HDMI/DisplayPort
@@ -255,6 +298,29 @@ exam mode, made by the administrator.
 
 ## Open
 
+To be settled before the pilot:
+
+- **When `state.json` is lost or damaged during an exam, nothing watches
+  the rules any more.** `verify`, which the timer starts, has no state to
+  go by: it does nothing when the file is gone and fails when it is
+  damaged. The rules that are in force stay, and the test stays on the
+  screen, but a rule that is changed is not put right, a keyboard plugged
+  in later is not let in, a browser that ends does not come back, and exam
+  mode does not end at the time that was set. After a power cut there is no
+  kiosk. The exit code and `deactivate` get the machine out in every one of
+  these cases. Not corrected here: what a machine without its state should
+  do by itself, close the test or end the exam, is a decision about the
+  procedure in the room.
+
+Later:
+
+- With neither record writable, a value the administrator set in the
+  meantime cannot be told from the one exam mode set if it is the same:
+  SysRq `0`, a USB device kept out. A second `deactivate` then sets it back
+  to what it was before the exam. Displays go to `detect` once more. And as
+  long as the machine has not left the exam target, the timer puts the
+  rules back instead of going on with the way back; `deactivate` lifts them
+  again.
 - Lifting the refusal of `graded` sessions needs an ADR of its own
   (ADR-020 point 5), after a trial on real machines.
 - Revocation is known to the Node only. Another Node has its own authority.
