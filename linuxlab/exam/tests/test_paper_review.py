@@ -4,10 +4,12 @@ or was sent back is not given to anyone.
 """
 
 import datetime
+import threading
 import uuid
 
 import pytest
 from django.core.exceptions import PermissionDenied
+from django.db import connection, transaction
 
 from linuxlab.assessment.blueprints import create_blueprint
 from linuxlab.assessment.default_registry import build_default_question_registry
@@ -202,6 +204,168 @@ def test_a_paper_with_an_unreviewed_question_is_not_approved(teacher, approver, 
         approve_exam_version(paper, actor=approver)
     assert first in str(refused.value)
     assert exam_version_review_state(paper) == "in_review"
+
+
+def _steps(paper):
+    return [entry["action"] for entry in exam_version_review_history(paper)]
+
+
+def _one_approved_question(teacher, approver):
+    version = author_question_version(
+        create_question(name="q"), actor=teacher, registry=REGISTRY, **QUESTION
+    )
+    submit_question_version(version, actor=teacher)
+    approve_question_version(version, actor=approver, registry=REGISTRY)
+    return {"question_public_id": str(version.question.public_id), "question_version": 1}
+
+
+@pytest.mark.parametrize("held", ["no questions", "approved questions", "no sections"])
+def test_a_paper_is_approved_for_what_is_stored_not_for_what_the_caller_holds(
+    held, teacher, approver, unreviewed_bank
+):
+    """E15-F01: the object in the caller's hands may say anything about
+    its questions; the paper that sessions will sit is the stored one."""
+    paper = _draw(teacher, unreviewed_bank)
+    submit_exam_version(paper, actor=teacher)
+    stored = [
+        item["question_public_id"] for item in paper.payload["sections"][0]["items"]
+    ]
+    if held == "no questions":
+        paper.payload["sections"][0]["items"] = []
+    elif held == "approved questions":
+        approved = _one_approved_question(teacher, approver)
+        paper.payload["sections"][0]["items"] = [
+            {**item, **approved} for item in paper.payload["sections"][0]["items"]
+        ]
+    else:
+        paper.payload = {**paper.payload, "sections": []}
+
+    with pytest.raises(ReviewError, match="2 questions") as refused:
+        approve_exam_version(paper, actor=approver)
+
+    assert all(public_id in str(refused.value) for public_id in stored)
+    kept = ExamVersion.objects.get(pk=paper.pk)
+    assert exam_version_review_state(kept) == "in_review"
+    assert _steps(kept) == ["authored", "submitted"]
+    assert paper_problem(kept, ExamSession.Purpose.MOCK) == "the paper is in_review, not approved"
+
+
+def test_a_paper_whose_stored_questions_are_approved_is_approved_whatever_the_caller_holds(
+    teacher, approver, reviewed_bank
+):
+    paper = _draw(teacher, reviewed_bank)
+    submit_exam_version(paper, actor=teacher)
+    paper.payload["sections"][0]["items"][0]["question_public_id"] = str(uuid.uuid4())
+    paper.content_hash = "0" * 64
+
+    approve_exam_version(paper, actor=approver)
+
+    kept = ExamVersion.objects.get(pk=paper.pk)
+    assert exam_version_review_state(kept) == "approved"
+    assert exam_version_review_history(kept)[-1]["content_hash"] == kept.content_hash
+
+
+def test_every_step_records_the_hash_of_the_stored_paper(teacher, approver, reviewed_bank):
+    paper = _draw(teacher, reviewed_bank)
+    stored = ExamVersion.objects.get(pk=paper.pk).content_hash
+    paper.content_hash = "0" * 64
+    submit_exam_version(paper, actor=teacher)
+    paper.content_hash = "1" * 64
+    return_exam_version(paper, actor=approver, reason="Thiếu câu vận dụng")
+
+    assert [entry["content_hash"] for entry in exam_version_review_history(paper)] == [stored] * 3
+
+
+def test_a_refused_approval_leaves_no_entry_even_inside_a_larger_transaction(
+    teacher, approver, unreviewed_bank
+):
+    paper = _draw(teacher, unreviewed_bank)
+    submit_exam_version(paper, actor=teacher)
+
+    with transaction.atomic():
+        with pytest.raises(ReviewError, match="2 questions"):
+            approve_exam_version(paper, actor=approver)
+        # The caller goes on in its own transaction and commits it.
+        assert _steps(paper) == ["authored", "submitted"]
+
+    assert _steps(paper) == ["authored", "submitted"]
+    assert not ExamVersionReviewEvent.objects.filter(action="approved").exists()
+
+
+def _at_once(*steps):
+    """Run the steps at the same moment, each on a connection of its own;
+    what each came to, in the order given."""
+    barrier = threading.Barrier(len(steps))
+    outcomes = [None] * len(steps)
+
+    def run(index, step):
+        try:
+            barrier.wait(timeout=10)
+            step()
+            outcomes[index] = "done"
+        except ReviewError:
+            outcomes[index] = "refused"
+        finally:
+            connection.close()
+
+    threads = [
+        threading.Thread(target=run, args=(index, step)) for index, step in enumerate(steps)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=20)
+    return outcomes
+
+
+@pytest.mark.django_db(transaction=True)
+def test_two_approvers_at_once_give_one_approval_of_a_paper(teacher, approver, reviewed_bank):
+    second = _account("lanh-dao-2", Role.EXAM_SUPERVISOR)
+    paper = _draw(teacher, reviewed_bank)
+    submit_exam_version(paper, actor=teacher)
+
+    outcomes = _at_once(
+        lambda: approve_exam_version(paper, actor=approver),
+        lambda: approve_exam_version(paper, actor=second),
+    )
+
+    assert sorted(outcomes) == ["done", "refused"]
+    assert _steps(paper) == ["authored", "submitted", "approved"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_an_approval_and_a_return_at_once_leave_one_final_step(teacher, approver, reviewed_bank):
+    second = _account("lanh-dao-2", Role.EXAM_SUPERVISOR)
+    paper = _draw(teacher, reviewed_bank)
+    submit_exam_version(paper, actor=teacher)
+
+    outcomes = _at_once(
+        lambda: approve_exam_version(paper, actor=approver),
+        lambda: return_exam_version(paper, actor=second, reason="Câu 2 trùng câu 1"),
+    )
+
+    assert sorted(outcomes) == ["done", "refused"]
+    steps = _steps(paper)
+    assert steps[:2] == ["authored", "submitted"]
+    assert len(steps) == 3
+    assert exam_version_review_state(paper) == steps[2]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_two_approvers_at_once_do_not_approve_a_paper_with_unreviewed_questions(
+    teacher, approver, unreviewed_bank
+):
+    second = _account("lanh-dao-2", Role.EXAM_SUPERVISOR)
+    paper = _draw(teacher, unreviewed_bank)
+    submit_exam_version(paper, actor=teacher)
+
+    outcomes = _at_once(
+        lambda: approve_exam_version(paper, actor=approver),
+        lambda: approve_exam_version(paper, actor=second),
+    )
+
+    assert outcomes == ["refused", "refused"]
+    assert _steps(paper) == ["authored", "submitted"]
 
 
 def test_a_refused_draw_records_nothing(teacher):

@@ -35,9 +35,15 @@ def _role(actor, action):
     return ",".join(roles)
 
 
-def _record(exam_version, action, *, actor, role, reason=None):
-    # The caller's transaction holds the row from here on.
-    locked = ExamVersion.objects.select_for_update().get(pk=exam_version.pk)
+def _locked(exam_version):
+    """The stored paper, held by the caller's transaction from here on.
+    Every step is decided about this record and nothing else: the object
+    in a caller's hands may be stale or changed, and it is the stored
+    paper that sessions sit."""
+    return ExamVersion.objects.select_for_update().get(pk=exam_version.pk)
+
+
+def _record(locked, action, *, actor, role, reason=None):
     record_review(
         locked, action, actor=actor, role=role, content_hash=locked.content_hash, reason=reason
     )
@@ -54,7 +60,7 @@ def author_exam_version(exam, *, blueprint_public_id, duration_minutes, actor, s
             duration_minutes=duration_minutes,
             seed=seed,
         )
-        _record(exam_version, Action.AUTHORED, actor=actor, role=role)
+        _record(_locked(exam_version), Action.AUTHORED, actor=actor, role=role)
         return exam_version
 
 
@@ -62,7 +68,7 @@ def submit_exam_version(exam_version, *, actor):
     """Hand a paper over for approval."""
     role = _role(actor, "exam.plan")
     with transaction.atomic():
-        _record(exam_version, Action.SUBMITTED, actor=actor, role=role)
+        _record(_locked(exam_version), Action.SUBMITTED, actor=actor, role=role)
 
 
 def return_exam_version(exam_version, *, actor, reason):
@@ -70,22 +76,26 @@ def return_exam_version(exam_version, *, actor, reason):
     is a new version of the exam."""
     role = _role(actor, "exam.approve")
     with transaction.atomic():
-        _record(exam_version, Action.RETURNED, actor=actor, role=role, reason=reason)
+        _record(_locked(exam_version), Action.RETURNED, actor=actor, role=role, reason=reason)
 
 
 def approve_exam_version(exam_version, *, actor):
     """Approve a submitted paper. Refused for the one who drew or
     submitted it, and while any of its questions was not itself approved:
-    an approved paper holds approved questions only."""
+    an approved paper holds approved questions only. The questions are
+    those of the stored paper, read under its lock -- never those of the
+    object the caller passes."""
     role = _role(actor, "exam.approve")
     with transaction.atomic():
-        _record(exam_version, Action.APPROVED, actor=actor, role=role)
-        missing = unapproved_paper_questions(exam_version)
+        locked = _locked(exam_version)
+        # Nothing is written for a paper that does not deserve it.
+        missing = unapproved_paper_questions(locked)
         if missing:
             named = ", ".join(f"{public_id} v{version}" for public_id, version in missing)
             raise ReviewError(
                 f"{len(missing)} questions of this paper were not approved themselves: {named}"
             )
+        _record(locked, Action.APPROVED, actor=actor, role=role)
 
 
 def paper_questions(exam_version):
