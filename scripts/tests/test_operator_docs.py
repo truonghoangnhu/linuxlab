@@ -24,6 +24,7 @@ REQUIRED_FILES = [
     "sync-operations.md",
     "troubleshooting.md",
     "phase1-release-checklist.md",
+    "exam-review.md",
     "exam-packages.md",
     "exam-results.md",
     "exam-dossier.md",

@@ -220,6 +220,27 @@ def test_only_a_teacher_assigned_globally_plans_exams(role):
     assert can(in_session, "exam.plan") is False
 
 
+# --- E15: who writes and who approves questions and papers (R05) -----------------
+
+
+@pytest.mark.parametrize("role", list(Role))
+def test_writing_and_approving_are_held_globally_and_by_different_roles(role):
+    expected = {
+        "assessment.author": {Role.CONTENT_EDITOR, Role.INSTRUCTOR},
+        "assessment.approve": {Role.EXAM_SUPERVISOR},
+        "exam.approve": {Role.EXAM_SUPERVISOR},
+    }
+    session = _session_context("Ca A")
+    globally = Account.objects.create_user(username="global")
+    in_session = Account.objects.create_user(username="local")
+    assign_role(account=globally, role=role, context=None)
+    assign_role(account=in_session, role=role, context=session)
+
+    for action, roles in expected.items():
+        assert can(globally, action) is (role in roles), (role, action)
+        assert can(in_session, action) is False, (role, action)
+
+
 def test_granting_roles_names_the_roles_under_which_an_action_is_allowed():
     session = _session_context("Ca A")
     other = _session_context("Ca B")

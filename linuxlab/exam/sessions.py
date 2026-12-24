@@ -26,6 +26,7 @@ from linuxlab.exam.attempts import end_due_attempts
 from linuxlab.exam.conditions import ProtectionLevel, Purpose, check_conditions
 from linuxlab.exam.events import record_event
 from linuxlab.exam.models import ExamAttempt, ExamCandidate, ExamSession
+from linuxlab.exam.review import paper_problem
 from linuxlab.identity.models import RoleAssignment
 from linuxlab.identity.policies import can, granting_roles
 from linuxlab.identity.services import assign_role, create_learning_context
@@ -70,6 +71,19 @@ class RosterError(ValueError):
         )
 
 
+class PaperNotApproved(SessionStateError):
+    """The session's paper is not one it may sit: it waits for approval,
+    was returned, or was never reviewed when it had to be."""
+
+
+def check_paper(exam_version, purpose):
+    """PaperNotApproved unless a session of this purpose may sit the paper
+    (requirement R05)."""
+    problem = paper_problem(exam_version, purpose)
+    if problem is not None:
+        raise PaperNotApproved(problem)
+
+
 def acting_role(actor, action, session):
     """The role(s) under which `actor` may do `action` on the session, as
     text for the event; PermissionDenied when there is none."""
@@ -92,6 +106,7 @@ def create_exam_session(
 
     `actor` must be allowed to plan exams ("exam.plan") and becomes the
     session's teacher, the one who plans its roster and staff.
+    PaperNotApproved when the paper waits for approval or was returned.
 
     `purpose` and `protection_level` are the conditions the session will
     be sat under (ADR-020 point 4). They are set here, once, and written
@@ -103,6 +118,7 @@ def create_exam_session(
     if not planning_roles:
         raise PermissionDenied("exam.plan is not allowed for this account")
     check_conditions(purpose, protection_level)
+    check_paper(exam_version, purpose)
     if not isinstance(name, str):
         raise ValueError("session name must be text")  # noqa: TRY004
     name = name.strip()

@@ -4,7 +4,7 @@ from django.core.validators import MinValueValidator
 from django.db import models, transaction
 from django.db.models import Q
 
-from linuxlab.core.models import StableIdentityModel
+from linuxlab.core.models import ReviewEvent, StableIdentityModel
 
 
 class Question(StableIdentityModel):
@@ -113,6 +113,18 @@ class QuestionVersion(models.Model):
             if persisted_row["published_at"] is not None:
                 raise ValueError("published QuestionVersion is immutable")
             super().save(*args, **kwargs)
+
+
+class QuestionReviewEvent(ReviewEvent):
+    """One step in the review of a question version (Phase 2 backlog E15,
+    requirement R05). Written only through linuxlab.assessment.review."""
+
+    subject = models.ForeignKey(
+        QuestionVersion, on_delete=models.PROTECT, related_name="review_events"
+    )
+
+    class Meta(ReviewEvent.Meta):
+        pass
 
 
 class BlueprintQuerySet(models.QuerySet):
