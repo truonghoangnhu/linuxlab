@@ -64,7 +64,14 @@ EXAM_SESSION_ACTIONS = frozenset().union(*_EXAM_SESSION_ROLE_ACTIONS.values())
 # before a session and its context exist, so it is an ordinary action: a
 # teacher holds it through a global assignment.
 ROLE_ACTIONS = {role: set(actions) for role, actions in _EXAM_SESSION_ROLE_ACTIONS.items()}
-ROLE_ACTIONS[_Role.INSTRUCTOR] |= {"learning.review", "exam.plan"}
+ROLE_ACTIONS[_Role.INSTRUCTOR] |= {"learning.review", "exam.plan", "assessment.author"}
+# Writing and reviewing the bank and the papers (Phase 2 backlog E15,
+# requirement R05), ordinary actions as well. Who approves is the school
+# leader, held globally: that role in one session approves nothing. Nobody
+# reviews their own work, whatever roles they hold
+# (linuxlab.core.review.record_review).
+ROLE_ACTIONS.setdefault(_Role.CONTENT_EDITOR, set()).add("assessment.author")
+ROLE_ACTIONS[_Role.EXAM_SUPERVISOR] |= {"assessment.approve", "exam.approve"}
 
 
 def granting_roles(actor, action, resource=None, context=None):

@@ -13,7 +13,7 @@ from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import Q
 
-from linuxlab.core.models import StableIdentityModel
+from linuxlab.core.models import ReviewEvent, StableIdentityModel
 
 
 class Exam(StableIdentityModel):
@@ -88,6 +88,17 @@ class ExamVersion(models.Model):
 
     def delete(self, *args, **kwargs):
         raise ValueError("a frozen ExamVersion is immutable and is never deleted")
+
+
+class ExamVersionReviewEvent(ReviewEvent):
+    """One step in the review of a frozen paper (Phase 2 backlog E15,
+    requirement R05). A paper has no session yet, so this is not an
+    ExamEvent. Written only through linuxlab.exam.review."""
+
+    subject = models.ForeignKey(ExamVersion, on_delete=models.PROTECT, related_name="review_events")
+
+    class Meta(ReviewEvent.Meta):
+        pass
 
 
 class ExamSession(StableIdentityModel):

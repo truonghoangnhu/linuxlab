@@ -41,6 +41,9 @@ exam sessions.
 
 ## I'm preparing an exam session
 
+[exam-review.md](exam-review.md) — writing questions, drawing papers, and
+having them approved by someone else before a session sits them.
+
 [exam-packages.md](exam-packages.md) — the Node's exam encryption key,
 building the encrypted exam package on Central, importing it on the Node,
 and unlocking it in the exam room with the unlock code.

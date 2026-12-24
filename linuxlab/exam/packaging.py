@@ -41,7 +41,7 @@ from linuxlab.assessment.services import get_question_version
 from linuxlab.exam.conditions import check_conditions
 from linuxlab.exam.events import record_event
 from linuxlab.exam.models import ExamCandidate, ExamSession, ExamStaffAccess
-from linuxlab.exam.sessions import SessionStateError, acting_role
+from linuxlab.exam.sessions import SessionStateError, acting_role, check_paper
 from linuxlab.exam.staff import display_name
 from linuxlab.identity.models import RoleAssignment
 from linuxlab.identity.services import role_holders
@@ -156,7 +156,8 @@ def export_session_for_node(session, *, actor, target_node_id, planned_opening_a
 
     SessionConditionsError when the session's purpose and protection
     level are not a pair the Node would open it under (ADR-020 point 5):
-    such a session does not leave Central.
+    such a session does not leave Central. PaperNotApproved, likewise,
+    when its paper is not one it may sit (requirement R05).
     """
     role = acting_role(actor, "exam.session.plan", session)
     target_node_id = _node_id(target_node_id)
@@ -183,6 +184,7 @@ def export_session_for_node(session, *, actor, target_node_id, planned_opening_a
         if locked_session.codes_issued_at is None:
             raise SessionStateError("access codes have not been issued for this session")
         check_conditions(locked_session.purpose, locked_session.protection_level)
+        check_paper(locked_session.exam_version, locked_session.purpose)
         staff = _staff(locked_session)
         if not any(
             member["access_code_hash"] and _INVIGILATOR in member["roles"] for member in staff

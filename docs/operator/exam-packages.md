@@ -94,6 +94,8 @@ Central of this version.
 The session must be planned, its candidate access codes issued, and at
 least one invigilator of the session must hold a staff code; otherwise
 the command refuses, because nobody could open the session on the Node.
+It also refuses a paper that waits for approval or was returned
+([exam-review.md](exam-review.md)).
 
 ```
 DJANGO_SETTINGS_MODULE=linuxlab.settings.central .venv/bin/python manage.py manage_central_exam_package build \

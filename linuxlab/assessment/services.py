@@ -81,18 +81,30 @@ def publish_question_version(question_version, registry):
             .select_related("question")
             .get(pk=question_version.pk)
         )
-        if locked_version.is_published:
-            raise ValueError("published QuestionVersion is immutable")
+        if locked_version.review_events.exists():
+            raise ValueError(
+                "this version was written in the review workflow: only its approval "
+                "(linuxlab.assessment.review) publishes it"
+            )
+        return publish_locked_version(locked_version, registry)
 
-        # Provider is resolved from the exact version's own type_key, never
-        # from the (mutable) Question, so a published version's grading
-        # interpretation can never drift (Task 06 correction).
-        provider = registry.get(locked_version.type_key)
-        provider.validate(locked_version.content, locked_version.answer_key, locked_version.scoring)
 
-        locked_version.published_at = timezone.now()
-        locked_version.save()
-        return locked_version
+def publish_locked_version(locked_version, registry):
+    """Validate and publish a version whose row the caller has locked in
+    its transaction. For this app only: publish_question_version() and
+    linuxlab.assessment.review decide whether it may be published."""
+    if locked_version.is_published:
+        raise ValueError("published QuestionVersion is immutable")
+
+    # Provider is resolved from the exact version's own type_key, never
+    # from the (mutable) Question, so a published version's grading
+    # interpretation can never drift (Task 06 correction).
+    provider = registry.get(locked_version.type_key)
+    provider.validate(locked_version.content, locked_version.answer_key, locked_version.scoring)
+
+    locked_version.published_at = timezone.now()
+    locked_version.save()
+    return locked_version
 
 
 # The name of a question that reached this instance inside a package. A

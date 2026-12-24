@@ -45,6 +45,13 @@ def teacher():
     return make_teacher()
 
 
+@pytest.fixture(autouse=True)
+def any_paper(monkeypatch):
+    """These tests are about the conditions alone. That a graded session
+    also needs an approved paper is tested in test_paper_review.py."""
+    monkeypatch.setattr("linuxlab.exam.sessions.paper_problem", lambda *args: None)
+
+
 def _plan(exam_version, teacher, **conditions):
     return create_exam_session(
         exam_version=exam_version, name="Ca sáng 10A1", actor=teacher, **conditions
