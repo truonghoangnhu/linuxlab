@@ -15,20 +15,50 @@
   <form id="linuxlab-attempt-submit">
     {% csrf_token %}
     {% for question in payload.questions %}
-      <fieldset>
+      <fieldset
+        data-question-type="{{ question.type }}"
+        data-question-public-id="{{ question.question_public_id }}"
+        data-question-version="{{ question.question_version }}"
+      >
         <legend>{{ question.prompt }}</legend>
-        {% for option in question.options %}
-          <label>
-            <input
-              type="radio"
-              name="response-{{ forloop.parentloop.counter0 }}"
-              value="{{ option.id }}"
-              data-question-public-id="{{ question.question_public_id }}"
-              data-question-version="{{ question.question_version }}"
-            >
-            {{ option.text }}
-          </label>
-        {% endfor %}
+        {% if question.type == "true_false" %}
+          <label><input type="radio" name="response-{{ forloop.counter0 }}" value="true"> True</label>
+          <label><input type="radio" name="response-{{ forloop.counter0 }}" value="false"> False</label>
+        {% elif question.type == "true_false_four" %}
+          {% for statement in question.statements %}
+            <p>
+              {{ statement.text }}
+              <label><input type="radio" name="response-{{ forloop.parentloop.counter0 }}-{{ forloop.counter0 }}" data-statement="{{ statement.id }}" value="true"> True</label>
+              <label><input type="radio" name="response-{{ forloop.parentloop.counter0 }}-{{ forloop.counter0 }}" data-statement="{{ statement.id }}" value="false"> False</label>
+            </p>
+          {% endfor %}
+        {% elif question.type == "short_answer" %}
+          <input type="text" name="response-{{ forloop.counter0 }}" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false">
+        {% elif question.type == "numeric" %}
+          <input type="text" inputmode="decimal" name="response-{{ forloop.counter0 }}" maxlength="27" autocomplete="off">
+          <p data-guidance="numeric">
+            Dùng dấu phẩy hoặc dấu chấm để viết phần thập phân. Không dùng dấu phân cách hàng nghìn.
+            Ví dụ: một nghìn viết 1000, một phẩy năm viết 1,5 hoặc 1.5; viết 1.000 sẽ được hiểu là 1.
+            Nội dung không phải là một số được tính là trả lời sai.
+          </p>
+        {% else %}
+          {% if question.type == "multiple_choice" %}
+            <p data-guidance="multiple_choice">
+              Em chọn tất cả các phương án đúng.
+              Câu này chỉ được điểm khi em chọn đủ các phương án đúng và không chọn phương án nào khác.
+            </p>
+          {% endif %}
+          {% for option in question.options %}
+            <label>
+              <input
+                type="{% if question.type == "multiple_choice" %}checkbox{% else %}radio{% endif %}"
+                name="response-{{ forloop.parentloop.counter0 }}"
+                value="{{ option.id }}"
+              >
+              {{ option.text }}
+            </label>
+          {% endfor %}
+        {% endif %}
       </fieldset>
     {% endfor %}
     <button type="submit">Submit</button>
@@ -42,18 +72,39 @@
       var form = event.target;
       var csrfToken = form.querySelector("[name=csrfmiddlewaretoken]").value;
       var responses = [];
-      var seen = {};
-      Array.prototype.forEach.call(form.querySelectorAll("input[type=radio]:checked"), function (input) {
-        var key = input.dataset.questionPublicId + ":" + input.dataset.questionVersion;
-        if (seen[key]) {
+      Array.prototype.forEach.call(form.querySelectorAll("fieldset"), function (question) {
+        var ticked = Array.prototype.slice.call(question.querySelectorAll("input:checked"));
+        var typed = question.querySelector("input[type=text]");
+        if (typed ? !typed.value.trim() : ticked.length === 0) {
           return;
         }
-        seen[key] = true;
-        responses.push({
-          question_public_id: input.dataset.questionPublicId,
-          question_version: parseInt(input.dataset.questionVersion, 10),
-          selected_option_id: input.value
-        });
+        var response = {
+          question_public_id: question.dataset.questionPublicId,
+          question_version: parseInt(question.dataset.questionVersion, 10)
+        };
+        switch (question.dataset.questionType) {
+          case "multiple_choice":
+            response.selected_option_ids = ticked.map(function (input) { return input.value; });
+            break;
+          case "true_false":
+            response.selected_value = ticked[0].value === "true";
+            break;
+          case "true_false_four":
+            response.selected_values = {};
+            ticked.forEach(function (input) {
+              response.selected_values[input.dataset.statement] = input.value === "true";
+            });
+            break;
+          case "short_answer":
+            response.answer_text = typed.value;
+            break;
+          case "numeric":
+            response.answer_number = typed.value.trim();
+            break;
+          default:
+            response.selected_option_id = ticked[0].value;
+        }
+        responses.push(response);
       });
 
       fetch("{{ submit_url }}", {

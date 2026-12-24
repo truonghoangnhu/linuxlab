@@ -57,6 +57,7 @@ from linuxlab.assessment.archive import (
 )
 from linuxlab.assessment.default_registry import build_default_question_registry
 from linuxlab.exam.attempts import build_variant, variant_signature
+from linuxlab.exam.clock import choices_in_order
 from linuxlab.exam.conditions import conditions_problem
 from linuxlab.exam.events import verify_event_records
 from linuxlab.exam.grading import score_submission
@@ -708,7 +709,6 @@ def _paper(records, variant, answers, outcome):
                 records.question_by_version[(question, item["question_version"])],
                 records.registry,
             )
-            options = {option["id"]: option for option in shown.get("options", [])}
             result = graded.get(question, {})
             questions.append(
                 {
@@ -716,8 +716,9 @@ def _paper(records, variant, answers, outcome):
                     "question_public_id": question,
                     "question_version": item["question_version"],
                     "points": item["points"],
+                    "type": shown["type"],
                     "prompt": shown["prompt"],
-                    "choices": [options[choice_id] for choice_id in item["choice_order"]],
+                    "choices": choices_in_order(shown, item["choice_order"]),
                     "answer": answers.get(question),
                     "correct": result.get("correct"),
                     "earned": result.get("earned"),

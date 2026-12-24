@@ -1,8 +1,12 @@
 """Sealed submissions -> Central, over the existing Outbox and Inbox
 (Phase 2 backlog E12; ADR-017 point 8; requirements R28, R29).
 
-One sync contract, `exam.submission.sealed` v1, registered through sync's
-public contract registry.
+One sync event, `exam.submission.sealed`, registered through sync's
+public contract registry in two versions. They differ only in the answers
+a paper may hold: version 1 knows single-choice answers, version 2 those
+of every question type (backlog E16). A paper is sent by the lowest
+version that can carry it, so a Node goes on talking to a Central that
+knows version 1 only for as long as its papers need nothing newer.
 
 On the Node, the attempt that has just been sealed and graded is queued
 in the transaction of the seal: the DomainEvent and its Outbox row exist
@@ -17,11 +21,13 @@ changes a copy that exists, and Central never edits a Node's submission.
 The payload is a fixed allow-list: the submission's public id and content
 hash, the sealed record itself (public ids, the variant, the final
 answers, the sealing data) and the grading in force. It names nobody and
-holds no answer key.
+holds no answer key; the text a candidate typed as an answer travels as
+they typed it.
 """
 
 import logging
 import re
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -48,7 +54,10 @@ from linuxlab.sync.registry import (
 logger = logging.getLogger(__name__)
 
 EVENT_TYPE = "exam.submission.sealed"
-SCHEMA_VERSION = 1
+# Single-choice answers only.
+SCHEMA_VERSION_1 = 1
+# Answers of every question type (backlog E16).
+SCHEMA_VERSION_2 = 2
 AGGREGATE_TYPE = "exam_submission"
 
 # The ExamEvent that says a submission's result was put in the Outbox.
@@ -87,9 +96,6 @@ _SECTION_FIELDS = frozenset({"items"})
 _VARIANT_ITEM_FIELDS = frozenset(
     {"question_public_id", "question_version", "points", "choice_order"}
 )
-# The one kind of answer a v1 paper holds: the option picked in a
-# single-choice question. Another question type is another contract version.
-_ANSWER_FIELDS = frozenset({"selected_option_id"})
 _SAVES_FIELDS = frozenset({"count", "last_hash"})
 _OUTCOME_FIELDS = frozenset(
     {"format_version", "scoring_policy", "corrections", "items", "score", "max_score"}
@@ -106,6 +112,12 @@ _GRADED_ITEM_FIELDS = frozenset(
     }
 )
 _LABEL_LIMIT = 100
+# What an answer typed by the candidate may be: the rules of assessment's
+# short-answer and numeric types when version 2 was fixed. They are
+# written out here because a contract does not change with the code around
+# it: a type that accepts more needs another version.
+_ANSWER_TEXT_LIMIT = 500
+_ANSWER_NUMBER = re.compile(r"(?:[+-]?[0-9]{1,15}(?:[.,][0-9]{1,10})?)?")
 _SHA256 = re.compile(r"^[0-9a-f]{64}\Z")
 _SEALED_HOW_LIMIT = 20
 # ExamReceivedSubmission.score is a DecimalField(max_digits=10, decimal_places=4).
@@ -242,16 +254,69 @@ def _validate_variant(variant):
     return questions
 
 
-def _validate_answers(answers, questions):
+def _is_one_choice(value, choices):
+    return isinstance(value, str) and value in choices
+
+
+def _is_choices(value, choices):
+    return (
+        isinstance(value, list)
+        and all(_is_one_choice(entry, choices) for entry in value)
+        and len(set(value)) == len(value)
+    )
+
+
+def _is_truth_value(value, choices):
+    return not choices and type(value) is bool
+
+
+def _is_truth_values(value, choices):
+    return (
+        isinstance(value, dict)
+        and bool(value)
+        and set(value) <= choices
+        and all(type(entry) is bool for entry in value.values())
+    )
+
+
+def _is_typed_text(value, choices):
+    return (
+        not choices
+        and isinstance(value, str)
+        and len(value) <= _ANSWER_TEXT_LIMIT
+        and not any(unicodedata.category(char) in ("Cc", "Cs") for char in value)
+    )
+
+
+def _is_typed_number(value, choices):
+    return not choices and isinstance(value, str) and bool(_ANSWER_NUMBER.fullmatch(value))
+
+
+# The answers each version carries: an answer is an object with exactly one
+# of these fields, and the check says whether its value is one for a
+# question with these choice ids (none for a type without choices).
+_ANSWERS_V1 = {"selected_option_id": _is_one_choice}
+_ANSWERS_V2 = {
+    **_ANSWERS_V1,
+    "selected_option_ids": _is_choices,
+    "selected_value": _is_truth_value,
+    "selected_values": _is_truth_values,
+    "answer_text": _is_typed_text,
+    "answer_number": _is_typed_number,
+}
+
+
+def _validate_answers(answers, questions, kinds):
     if not isinstance(answers, dict):
         _refuse("sealed answers must be an object")
     for question, answer in answers.items():
         if question not in questions:
             _refuse("sealed answers name a question that is not in the variant")
-        _exactly(answer, _ANSWER_FIELDS, "answer")
-        selected = answer["selected_option_id"]
-        if not isinstance(selected, str) or selected not in questions[question][2]:
-            _refuse("answer must pick one of the choices of its question")
+        if not isinstance(answer, dict) or len(answer) != 1 or not set(answer) <= set(kinds):
+            _refuse("answer fields mismatch")
+        ((name, value),) = answer.items()
+        if not kinds[name](value, questions[question][2]):
+            _refuse(f"answer {name} is not an answer to its question")
 
 
 def _validate_saves(saves):
@@ -306,8 +371,9 @@ def _validate_outcome(outcome, questions, answers):
         _refuse("grading score and max_score must be the sums of the graded items")
 
 
-def _validate(payload):
-    """Is this an `exam.submission.sealed` v1 payload? A fixed allow-list
+def _validate(payload, kinds):
+    """Is this an `exam.submission.sealed` payload whose answers are of
+    these kinds (_ANSWERS_V1, _ANSWERS_V2)? A fixed allow-list
     at every depth -- the envelope, the sealed record, its variant, answers
     and saves, the grading and its outcome: a field that is not named here
     is refused, wherever it sits. Whether the content matches its hash is
@@ -332,7 +398,7 @@ def _validate(payload):
     for name in ("session_public_id", "candidate_public_id", "attempt_public_id"):
         _uuid(sealed[name], f"sealed {name}")
     questions = _validate_variant(sealed["variant"])
-    _validate_answers(sealed["answers"], questions)
+    _validate_answers(sealed["answers"], questions, kinds)
     _validate_saves(sealed["saves"])
     for name in ("started_at", "deadline", "ended_at", "sealed_at"):
         _moment(sealed[name], f"sealed {name}")
@@ -350,26 +416,39 @@ def _validate(payload):
     _validate_outcome(grading["outcome"], questions, sealed["answers"])
 
 
-SUBMISSION_SEALED_V1 = SyncEventContract(
-    event_type=EVENT_TYPE,
-    schema_version=SCHEMA_VERSION,
-    serialize_domain_event=_serialize,
-    validate_payload=_validate,
-    expected_aggregate_type=AGGREGATE_TYPE,
-    payload_aggregate_public_id=lambda payload: uuid.UUID(payload["submission_public_id"]),
-)
+def _contract(schema_version, kinds):
+    return SyncEventContract(
+        event_type=EVENT_TYPE,
+        schema_version=schema_version,
+        serialize_domain_event=_serialize,
+        validate_payload=lambda payload: _validate(payload, kinds),
+        expected_aggregate_type=AGGREGATE_TYPE,
+        payload_aggregate_public_id=lambda payload: uuid.UUID(payload["submission_public_id"]),
+    )
+
+
+SUBMISSION_SEALED_V1 = _contract(SCHEMA_VERSION_1, _ANSWERS_V1)
+SUBMISSION_SEALED_V2 = _contract(SCHEMA_VERSION_2, _ANSWERS_V2)
 
 
 def register():
-    """Register the contract with sync and the storing of received
+    """Register the contracts with sync and the storing of received
     results with sync's ingestion. Called from ExamConfig.ready(); calling
     it again changes nothing."""
-    if get_sync_event_contract(EVENT_TYPE, SCHEMA_VERSION) is None:
-        register_sync_event_contract(SUBMISSION_SEALED_V1)
+    for contract in (SUBMISSION_SEALED_V1, SUBMISSION_SEALED_V2):
+        if get_sync_event_contract(EVENT_TYPE, contract.schema_version) is None:
+            register_sync_event_contract(contract)
     register_received_events_handler(receive_results)
 
 
 # --- the Node ------------------------------------------------------------------------------
+
+
+def _schema_version_for(submission):
+    """The lowest contract version that carries the submission's answers."""
+    if all(set(answer) <= set(_ANSWERS_V1) for answer in submission.payload["answers"].values()):
+        return SCHEMA_VERSION_1
+    return SCHEMA_VERSION_2
 
 
 class _NotQueued(Exception):
@@ -396,6 +475,7 @@ def queue_result(locked_session, submission) -> bool:
                 domain_event,
                 node_id=settings.LINUXLAB_NODE_ID,
                 sync_enabled=settings.LINUXLAB_SYNC_ENABLED,
+                schema_version=_schema_version_for(submission),
             )
             if outbox is None:
                 raise _NotQueued  # undoes the DomainEvent with the savepoint
@@ -473,7 +553,7 @@ class _ResultProcessor:
 
     def process(self, inbox_message):
         payload = inbox_message.payload
-        _validate(payload)
+        get_sync_event_contract(EVENT_TYPE, inbox_message.schema_version).validate_payload(payload)
         sealed = payload["sealed"]
         if submission_content_hash(sealed) != payload["content_hash"]:
             raise ValueError("the sealed content does not match its content hash")

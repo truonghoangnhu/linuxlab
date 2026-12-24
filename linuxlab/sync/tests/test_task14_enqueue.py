@@ -17,6 +17,8 @@ from linuxlab.activities.services import create_activity_version, publish_activi
 from linuxlab.core.events import publish_event
 from linuxlab.identity.services import ensure_learner
 from linuxlab.learning.services import claim_activity_completion, submit_attempt
+from linuxlab.sync import registry
+from linuxlab.sync.contracts import SyncEventContract
 from linuxlab.sync.enqueue import SyncConfigurationError, enqueue_sync_event
 from linuxlab.sync.models import OutboxMessage
 
@@ -96,6 +98,30 @@ def test_enqueue_raises_when_sync_enabled_but_node_id_missing():
         enqueue_sync_event(domain_event, node_id=None, sync_enabled=True)
 
     assert OutboxMessage.objects.count() == 0
+
+
+def test_an_event_goes_out_by_the_contract_version_the_caller_names(monkeypatch):
+    def contract(version):
+        return SyncEventContract(
+            event_type="two.versions",
+            schema_version=version,
+            serialize_domain_event=lambda event: ("thing", event.aggregate_id, {"v": version}),
+        )
+
+    monkeypatch.setattr(registry, "_REGISTRY", dict(registry._REGISTRY))
+    registry.register_sync_event_contract(contract(1))
+    registry.register_sync_event_contract(contract(2))
+
+    def sent(**kwargs):
+        event = publish_event("two.versions", {}, uuid.uuid4())
+        row = enqueue_sync_event(event, node_id=uuid.uuid4(), sync_enabled=True, **kwargs)
+        return row.schema_version, row.payload
+
+    assert sent(schema_version=1) == (1, {"v": 1})
+    assert sent(schema_version=2) == (2, {"v": 2})
+    assert sent() == (2, {"v": 2})
+    with pytest.raises(SyncConfigurationError, match="two.versions"):
+        sent(schema_version=3)
 
 
 def test_enqueue_creates_one_immutable_outbox_row_for_registered_event():

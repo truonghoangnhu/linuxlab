@@ -19,10 +19,11 @@ class QuestionProvider(Protocol):
     def learner_payload(self, content: dict[str, Any]) -> dict[str, Any]: ...
 
     def choice_ids(self, content: dict[str, Any]) -> list[str]:
-        """The ids of the choices a learner picks from, in authored order;
-        empty for a type without choices. An exam may show them in another
-        order (Phase 2 backlog E6); the ids are what a response names, so
-        the order shown never changes grading."""
+        """The ids of the parts of the question a response names -- the
+        options picked from, the statements judged -- in authored order;
+        empty for a type without such parts. An exam may show them in
+        another order (Phase 2 backlog E6); the ids are what a response
+        names, so the order shown never changes grading."""
         ...
 
     def validate_response(self, content: dict[str, Any], response: Any) -> None:

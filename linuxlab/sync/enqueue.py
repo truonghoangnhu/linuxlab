@@ -19,7 +19,11 @@ import uuid
 from .configuration import DeferredSyncSettingError, parse_sync_setting
 from .contracts import SyncEventContract, WireEventEnvelope
 from .models import OutboxMessage, _insert_immutable_row
-from .registry import get_current_sync_event_contract, register_sync_event_contract
+from .registry import (
+    get_current_sync_event_contract,
+    get_sync_event_contract,
+    register_sync_event_contract,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -30,11 +34,17 @@ class SyncConfigurationError(Exception):
     configuration error, never a silently dropped event (T14-D38)."""
 
 
-def enqueue_sync_event(domain_event, *, node_id, sync_enabled):
+def enqueue_sync_event(domain_event, *, node_id, sync_enabled, schema_version=None):
     """Explicitly enqueue one immutable OutboxMessage snapshot for
     `domain_event`, inside the caller's own transaction (T14-D10). The
     caller must invoke this itself, in the same transaction.atomic()
     block that recorded the domain mutation and domain_event.
+
+    `schema_version` names the registered contract to send the event by;
+    left out, the highest registered version of the event type applies. A
+    module that keeps an older version in use beside a newer one says
+    which one an event needs (Phase 2 backlog E16). A version that is not
+    registered raises SyncConfigurationError.
 
     Returns None if optional sync admission is malformed (with a safe
     operator warning), if sync is disabled, or if
@@ -54,9 +64,17 @@ def enqueue_sync_event(domain_event, *, node_id, sync_enabled):
     if not admission:
         return None
 
-    contract = get_current_sync_event_contract(domain_event.event_type)
-    if contract is None:
-        return None
+    if schema_version is None:
+        contract = get_current_sync_event_contract(domain_event.event_type)
+        if contract is None:
+            return None
+    else:
+        contract = get_sync_event_contract(domain_event.event_type, schema_version)
+        if contract is None:
+            raise SyncConfigurationError(
+                f"no contract is registered for {domain_event.event_type!r} "
+                f"version {schema_version!r}"
+            )
 
     if not node_id:
         raise SyncConfigurationError(

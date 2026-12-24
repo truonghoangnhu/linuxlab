@@ -30,22 +30,71 @@
       {% for section in paper.sections %}
         <section>
           {% for question in section.questions %}
-            <article>
+            <article data-question="{{ question.question_public_id }}" data-question-type="{{ question.type }}">
               <h2>
                 Câu {{ question.number }}
                 <small data-saved-for="{{ question.question_public_id }}">{% if question.answered %}Đã lưu{% endif %}</small>
               </h2>
               <p>{{ question.prompt }}</p>
-              <ol type="A">
-                {% for choice in question.choices %}
-                  <li>
-                    <label>
-                      <input type="radio" name="{{ question.question_public_id }}" value="{{ choice.id }}"{% if choice.selected %} checked{% endif %}>
+              {% if question.type == "true_false" %}
+                <label>
+                  <input type="radio" name="{{ question.question_public_id }}" value="true"{% if question.value is True %} checked{% endif %}>
+                  Đúng
+                </label>
+                <label>
+                  <input type="radio" name="{{ question.question_public_id }}" value="false"{% if question.value is False %} checked{% endif %}>
+                  Sai
+                </label>
+              {% elif question.type == "true_false_four" %}
+                <p>Với mỗi ý, em chọn Đúng hoặc Sai.</p>
+                <ol type="a">
+                  {% for choice in question.choices %}
+                    <li>
                       {{ choice.text }}
-                    </label>
-                  </li>
-                {% endfor %}
-              </ol>
+                      <label>
+                        <input type="radio" name="{{ question.question_public_id }}-{{ forloop.counter }}" data-statement="{{ choice.id }}" value="true"{% if choice.value is True %} checked{% endif %}>
+                        Đúng
+                      </label>
+                      <label>
+                        <input type="radio" name="{{ question.question_public_id }}-{{ forloop.counter }}" data-statement="{{ choice.id }}" value="false"{% if choice.value is False %} checked{% endif %}>
+                        Sai
+                      </label>
+                    </li>
+                  {% endfor %}
+                </ol>
+              {% elif question.type == "short_answer" %}
+                <label>
+                  Trả lời:
+                  <input type="text" name="{{ question.question_public_id }}" value="{{ question.text }}" maxlength="500" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+                </label>
+              {% elif question.type == "numeric" %}
+                <label>
+                  Trả lời bằng một số:
+                  <input type="text" inputmode="decimal" name="{{ question.question_public_id }}" value="{{ question.text }}" maxlength="27" autocomplete="off">
+                </label>
+                <p data-guidance="numeric">
+                  Dùng dấu phẩy hoặc dấu chấm để viết phần thập phân. Không dùng dấu phân cách hàng nghìn.
+                  Ví dụ: một nghìn viết 1000, một phẩy năm viết 1,5 hoặc 1.5; viết 1.000 sẽ được hiểu là 1.
+                  Nội dung không phải là một số thì không được lưu và không thay thế câu trả lời đã lưu trước đó.
+                </p>
+              {% else %}
+                {% if question.type == "multiple_choice" %}
+                  <p data-guidance="multiple_choice">
+                    Em chọn tất cả các phương án đúng.
+                    Câu này chỉ được điểm khi em chọn đủ các phương án đúng và không chọn phương án nào khác.
+                  </p>
+                {% endif %}
+                <ol type="A">
+                  {% for choice in question.choices %}
+                    <li>
+                      <label>
+                        <input type="{% if question.type == "multiple_choice" %}checkbox{% else %}radio{% endif %}" name="{{ question.question_public_id }}" value="{{ choice.id }}"{% if choice.selected %} checked{% endif %}>
+                        {{ choice.text }}
+                      </label>
+                    </li>
+                  {% endfor %}
+                </ol>
+              {% endif %}
             </article>
           {% endfor %}
         </section>
@@ -157,19 +206,65 @@
           }
         };
 
+        // The answer that stands in the inputs of a question now, in the
+        // shape its type is saved in.
+        var answerIn = function (article) {
+          var ticked = Array.prototype.slice.call(article.querySelectorAll("input:checked"));
+          var typed = article.querySelector("input[type=text]");
+          switch (article.dataset.questionType) {
+            case "multiple_choice":
+              return { selected_option_ids: ticked.map(function (input) { return input.value; }) };
+            case "true_false":
+              return { selected_value: ticked[0].value === "true" };
+            case "true_false_four":
+              var values = {};
+              ticked.forEach(function (input) {
+                values[input.dataset.statement] = input.value === "true";
+              });
+              return { selected_values: values };
+            case "short_answer":
+              return { answer_text: typed.value };
+            case "numeric":
+              return { answer_number: typed.value.trim() };
+            default:
+              return { selected_option_id: ticked[0].value };
+          }
+        };
+
+        // Questions whose latest answer the Node would not take.
+        var notTaken = {};
+        // Questions with something typed that has not been sent yet.
+        var typing = {};
+        // Whether the last try to reach the Node failed.
+        var unreachable = false;
+
         var waitingFor = function (question) {
           return queue.some(function (save) { return save.question_public_id === question; });
         };
 
-        var showQueue = function (unreachable) {
-          if (queue.length === 0) {
-            saveStatus.textContent = "Mọi câu trả lời đã được lưu.";
-          } else if (unreachable) {
-            saveStatus.textContent = "Chưa nối được tới máy chủ. Em cứ làm tiếp: " +
-              queue.length + " câu trả lời đang chờ lưu.";
-          } else {
-            saveStatus.textContent = "Đang lưu…";
+        // What the page says about saving as a whole. That every answer
+        // is saved is said only when nothing is being typed, nothing
+        // waits to be sent or is on its way, and the Node refused none.
+        var showStatus = function () {
+          var said = [];
+          var refused = Object.keys(notTaken).length;
+          if (queue.length > 0 || sending) {
+            said.push(
+              unreachable ?
+                "Chưa nối được tới máy chủ. Em cứ làm tiếp: " + queue.length +
+                  " câu trả lời đang chờ kết nối để lưu." :
+                "Đang lưu…"
+            );
+          } else if (Object.keys(typing).length > 0) {
+            said.push("Đang nhập câu trả lời…");
           }
+          if (refused > 0) {
+            said.push(
+              "Có " + refused + " câu trả lời chưa lưu được. " +
+                "Em hãy kiểm tra lại câu có dòng “Không lưu được”."
+            );
+          }
+          saveStatus.textContent = said.length > 0 ? said.join(" ") : "Mọi câu trả lời đã được lưu.";
         };
 
         var pump = function () {
@@ -180,12 +275,13 @@
           var save = queue[0];
           var controller = window.AbortController ? new AbortController() : null;
           var timer = controller ? window.setTimeout(function () { controller.abort(); }, 8000) : null;
-          var finish = function (delay, unreachable) {
+          var finish = function (delay, failed) {
             if (timer) {
               window.clearTimeout(timer);
             }
             sending = false;
-            showQueue(unreachable);
+            unreachable = failed;
+            showStatus();
             window.setTimeout(pump, delay);
           };
 
@@ -219,7 +315,16 @@
               }
               if (response.status === 400) {
                 queue.shift();
-                mark(save.question_public_id, "Không lưu được");
+                if (!waitingFor(save.question_public_id)) {
+                  notTaken[save.question_public_id] = true;
+                  mark(
+                    save.question_public_id,
+                    "answer_number" in save.value ?
+                      "Không lưu được: em hãy viết một số. " +
+                        "Câu trả lời đã lưu trước đó vẫn được giữ." :
+                      "Không lưu được"
+                  );
+                }
                 finish(0, false);
                 return null;
               }
@@ -240,16 +345,22 @@
         var handIn = document.getElementById("linuxlab-exam-hand-in");
         handIn.addEventListener("submit", function (event) {
           var note = document.getElementById("linuxlab-exam-hand-in-note");
+          Object.keys(typing).forEach(saveTyped);
           if (queue.length > 0) {
             event.preventDefault();
             note.textContent = "Còn " + queue.length + " câu trả lời chưa lưu xong. " +
-              "Hãy chờ dòng “Mọi câu trả lời đã được lưu” rồi bấm Nộp bài lần nữa.";
+              "Hãy chờ tới khi dòng trạng thái ở đầu bài không còn báo đang lưu " +
+              "rồi bấm Nộp bài lần nữa.";
             return;
           }
           // The question below takes the focus away by itself: that is
           // not the candidate looking elsewhere.
           quietUntil = Infinity;
-          var sure = window.confirm("Em chắc chắn nộp bài? Sau khi nộp, em không sửa được nữa.");
+          var refused = Object.keys(notTaken).length;
+          var sure = window.confirm(
+            (refused ? "Có " + refused + " câu mà nội dung đang viết chưa lưu được. " : "") +
+              "Em chắc chắn nộp bài? Sau khi nộp, em không sửa được nữa."
+          );
           quietUntil = Date.now() + 1000;
           if (!sure) {
             event.preventDefault();
@@ -289,19 +400,56 @@
           }
         });
 
-        paper.addEventListener("change", function (event) {
-          var input = event.target;
-          if (!input || input.type !== "radio") {
-            return;
-          }
+        var save = function (article) {
+          var question = article.dataset.question;
+          delete notTaken[question];
           queue.push({
-            question_public_id: input.name,
-            value: { selected_option_id: input.value },
+            question_public_id: question,
+            value: answerIn(article),
             save_id: newSaveId()
           });
-          mark(input.name, "Đang lưu…");
-          showQueue(false);
+          mark(question, "Đang lưu…");
+          showStatus();
           pump();
+        };
+
+        // What is typed is saved when the candidate leaves the field, and
+        // also a moment after they stop typing: a power cut or the end of
+        // the time must not take an answer that is on the screen.
+        var saveTyped = function (question) {
+          window.clearTimeout(typing[question].timer);
+          var article = typing[question].article;
+          delete typing[question];
+          save(article);
+        };
+
+        paper.addEventListener("input", function (event) {
+          var article = event.target.closest("[data-question]");
+          if (!article || event.target.type !== "text") {
+            return;
+          }
+          var question = article.dataset.question;
+          if (typing[question]) {
+            window.clearTimeout(typing[question].timer);
+          }
+          mark(question, "Đang viết…");
+          typing[question] = {
+            article: article,
+            timer: window.setTimeout(function () { saveTyped(question); }, 1500)
+          };
+          showStatus();
+        });
+
+        paper.addEventListener("change", function (event) {
+          var article = event.target.closest("[data-question]");
+          if (!article) {
+            return;
+          }
+          if (event.target.type !== "text") {
+            save(article);
+          } else if (typing[article.dataset.question]) {
+            saveTyped(article.dataset.question);
+          }
         });
       }
       if (clock) {

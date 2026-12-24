@@ -21,6 +21,7 @@ database: the dossier file is all they need.
 Both fail with a non-zero exit when anything is wrong.
 """
 
+import json
 from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
@@ -40,6 +41,28 @@ def _read(path_text):
         return path.read_bytes()
     except OSError as exc:
         raise CommandError(f"cannot read {path}: {exc.strerror}") from None
+
+
+def _answer_lines(question):
+    """The answer to one question of a rebuilt paper, in the shape of its
+    type. What the candidate typed is quoted: it is their text, not ours."""
+    answer = question["answer"] or {}
+    lines = []
+    if question["type"] == "true_false_four":
+        marks = {True: "true", False: "false", None: "-"}
+        values = answer.get("selected_values", {})
+        for statement in question["choices"]:
+            lines.append(f"[{marks[values.get(statement['id'])]}] {statement['text']}")
+    else:
+        selected = answer.get("selected_option_ids", [answer.get("selected_option_id")])
+        for choice in question["choices"]:
+            lines.append(f"{'[x]' if choice['id'] in selected else '[ ]'} {choice['text']}")
+    for name in ("selected_value", "answer_text", "answer_number"):
+        if name in answer:
+            lines.append(f"answer: {json.dumps(answer[name], ensure_ascii=False)}")
+    if question["answer"] is None:
+        lines.append("not answered")
+    return lines
 
 
 class Command(BaseCommand):
@@ -162,14 +185,13 @@ class Command(BaseCommand):
             for question in section["questions"]:
                 write("")
                 write(f"{question['number']}. {question['prompt']} ({question['points']} points)")
-                chosen = (question["answer"] or {}).get("selected_option_id")
-                for choice in question["choices"]:
-                    mark = "[x]" if choice["id"] == chosen else "[ ]"
-                    write(f"   {mark} {choice['text']}")
-                if question["answer"] is None:
-                    write("   not answered")
-                elif question["correct"] is not None:
-                    verdict = "right" if question["correct"] else "wrong"
+                for line in _answer_lines(question):
+                    write(f"   {line}")
+                if question["answer"] is not None and question["correct"] is not None:
+                    if question["correct"]:
+                        verdict = "right"
+                    else:
+                        verdict = "wrong" if question["earned"] == "0" else "partly right"
                     write(f"   {verdict}, {question['earned']} points")
         if rebuilt["history"]:
             write("")
